@@ -55,10 +55,27 @@ class Settings(BaseSettings):
     # Timestamps are always stored in UTC.
     business_timezone: str = "Africa/Cairo"
 
-    # Optional processing deadlines in hours per request category, e.g.
-    # REQUEST_SLA_HOURS='{"salary": 72, "holiday": 48}'. No deadline is applied
-    # to a category that is not listed (company policy not yet confirmed).
-    request_sla_hours: dict[str, int] = {}
+    # Business rules HR can change (working days, deadlines, reminders,
+    # upload limits...) are stored in the database and edited on the
+    # Settings page; see backend/policies.py.
+
+    # Automation worker. In production run "python -m backend.automation.worker"
+    # as its own process and set RUN_AUTOMATION_IN_PROCESS=false.
+    run_automation_in_process: bool = True
+    automation_interval_seconds: int = Field(default=60, ge=10, le=3600)
+
+    # External notification copies: "off", or "log" (development: recorded as
+    # simulated, NOT delivered). Email also supports "smtp".
+    email_delivery: Literal["off", "log", "smtp"] = "off"
+    sms_delivery: Literal["off", "log"] = "off"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_starttls: bool = True
+    smtp_username: str = ""
+    smtp_password: SecretStr | None = None
+    smtp_from: str = ""
+    # Used to put links in emails, e.g. https://hr.example.com
+    public_base_url: str = ""
 
 
 def resolve_database_url(database_url: str) -> str:

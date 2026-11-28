@@ -41,6 +41,6 @@ def create_hr_letter_router(get_db, require_user, require_csrf, service) -> APIR
         entry = service.submit(
             db, employee, "hr_letter", payload.message, http_request=http_request
         )
-        return submitted(entry, "Your HR letter request was sent to HR.")
+        return submitted(entry)
 
     return router

@@ -62,6 +62,6 @@ def create_insurance_router(get_db, require_user, require_csrf, service) -> APIR
         entry = service.submit(
             db, employee, "insurance", payload.message, details=details, http_request=http_request
         )
-        return submitted(entry, "Your insurance request has been submitted.")
+        return submitted(entry)
 
     return router

@@ -11,10 +11,8 @@ from contextlib import asynccontextmanager
 import hashlib
 import hmac
 import logging
-import re
 import secrets
 import time
-from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
@@ -23,49 +21,68 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr
-from pwdlib import PasswordHash
-from sqlalchemy import create_engine, delete, select, text, update
+from sqlalchemy import create_engine, delete, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 try:
-    from .. import audit
+    from .. import audit, business_calendar
+    from ..accounts import create_accounts_router, create_profile_router
     from ..audit import create_audit_router
+    from ..automation import delivery
+    from ..automation.router import create_automation_router
+    from ..automation.worker import start_background
     from ..config import REPOSITORY_DIR, Settings, resolve_database_url
-    from ..courses.activites import create_activities_router
+    from ..courses.activities import create_activities_router
     from ..courses.dashboard import create_courses_router
     from ..database import Base, LoginLimit, LoginSession, User  # noqa: F401  (re-exported)
+    from ..documents import create_documents_router
     from ..hr_requests.router import create_requests_router
     from ..hr_requests.service import RequestService
     from ..hr_services.HrLetter import create_hr_letter_router
     from ..hr_services.holidays import create_holidays_router
     from ..hr_services.salary import create_salary_router
+    from ..i18n import t, validation_message
     from ..insurance.changing import create_insurance_change_router
     from ..insurance.insuranceRequest import create_insurance_router
     from ..migrate import run_migrations
     from ..notifications import create_notifications_router
+    from ..policies import create_settings_router
+    from ..reports import create_reports_router
+    from ..security import COOKIE_NAME, DUMMY_HASH, digest, normalize_work_email, passwords  # noqa: F401
 except ImportError:  # started from inside backend/ (legacy layout)
     import audit
+    import business_calendar
+    from accounts import create_accounts_router, create_profile_router
     from audit import create_audit_router
+    from automation import delivery
+    from automation.router import create_automation_router
+    from automation.worker import start_background
     from config import REPOSITORY_DIR, Settings, resolve_database_url
-    from courses.activites import create_activities_router
+    from courses.activities import create_activities_router
     from courses.dashboard import create_courses_router
     from database import Base, LoginLimit, LoginSession, User  # noqa: F401
+    from documents import create_documents_router
     from hr_requests.router import create_requests_router
     from hr_requests.service import RequestService
     from hr_services.HrLetter import create_hr_letter_router
     from hr_services.holidays import create_holidays_router
     from hr_services.salary import create_salary_router
+    from i18n import t, validation_message
     from insurance.changing import create_insurance_change_router
     from insurance.insuranceRequest import create_insurance_router
     from migrate import run_migrations
     from notifications import create_notifications_router
+    from policies import create_settings_router
+    from reports import create_reports_router
+    from security import COOKIE_NAME, DUMMY_HASH, digest, normalize_work_email, passwords  # noqa: F401
 
 log = logging.getLogger("skychef")
 
 FRONTEND_DIR = REPOSITORY_DIR / "frontend"
+PASSWORD_CHANGE_HEADER = "X-Password-Change-Required"
 
 
 def initialize_database(engine, settings: Settings | None = None):
@@ -83,11 +100,7 @@ class Credentials(BaseModel):
     # Reject fields such as a client-supplied role.
     model_config = ConfigDict(extra="forbid")
 
-    identity: str = Field(
-        min_length=1,
-        max_length=254,
-        validation_alias=AliasChoices("identity", "email"),
-    )
+    identity: str = Field(min_length=1, max_length=254, validation_alias=AliasChoices("identity", "email"))
     password: SecretStr = Field(min_length=1, max_length=1024)
 
 
@@ -98,6 +111,7 @@ class PublicUser(BaseModel):
     identity: str
     name: str
     role: str
+    must_change_password: bool = False
 
 
 class LoginResult(BaseModel):
@@ -109,40 +123,14 @@ class LoginResult(BaseModel):
 class AccountCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    identity: str = Field(
-        min_length=1,
-        max_length=254,
-        validation_alias=AliasChoices("identity", "email"),
-    )
+    identity: str = Field(min_length=1, max_length=254, validation_alias=AliasChoices("identity", "email"))
     name: str = Field(min_length=1, max_length=150)
     password: SecretStr = Field(min_length=12, max_length=1024)
 
 
-# --------------------------------------------------
-# Security utilities
-# --------------------------------------------------
-
-passwords = PasswordHash.recommended()
-
-# Used when an account does not exist, so password verification still runs
-# and response timing does not reveal which accounts exist.
-DUMMY_HASH = passwords.hash(secrets.token_urlsafe(32))
-
-COOKIE_NAME = "skychef_session"
-
-
-def digest(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def normalize_work_email(value: str) -> str:
-    email = value.strip().casefold()
-    if len(email) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+", email):
-        raise ValueError("Provide a valid work email.")
-    return email
-
-
 def home_for(user: User) -> str:
+    if user.must_change_password:
+        return "/change-password"
     return "/admin/dashboard" if user.role == "admin" else "/dashboard"
 
 
@@ -158,6 +146,17 @@ CONTENT_SECURITY_POLICY = (
     "form-action 'self'; "
     "frame-ancestors 'none'"
 )
+
+EMPLOYEE_PAGES = [
+    "/dashboard", "/hr-services", "/hr-services/salary", "/hr-services/hr-letter", "/hr-services/holidays",
+    "/hr-services/insurance", "/requests", "/courses", "/activities", "/notifications",
+]
+ADMIN_PAGES = [
+    "/admin/dashboard", "/admin/requests", "/admin/employees", "/admin/departments", "/admin/courses",
+    "/admin/activities", "/admin/documents", "/admin/notifications", "/admin/automation", "/admin/reports",
+    "/admin/audit-logs", "/admin/settings",
+]
+SHARED_PAGES = ["/profile", "/change-password"]
 
 
 # --------------------------------------------------
@@ -177,14 +176,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     else:
         # Development fallback: CSRF tokens are re-issued after a restart.
         secret_key = secrets.token_bytes(32)
-
     if production and not settings.cookie_secure:
         raise RuntimeError("COOKIE_SECURE must be true in production (serve over HTTPS).")
 
-    request_service = RequestService(settings.request_sla_hours)
+    business_calendar.configure(settings.business_timezone)
+    delivery.configure(settings)
+    request_service = RequestService()
 
     database_url = resolve_database_url(settings.database_url)
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+    connect_args = {"check_same_thread": False, "timeout": 30} if database_url.startswith("sqlite") else {}
     engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
     session_factory = sessionmaker(engine, expire_on_commit=False)
 
@@ -192,18 +192,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app):
         if settings.auto_migrate:
             initialize_database(engine, settings)
+        stop = None
+        if settings.run_automation_in_process:
+            stop = start_background(session_factory, settings.automation_interval_seconds)
         yield
+        if stop:
+            stop.set()
         engine.dispose()
 
     app = FastAPI(
         title="SkyChef HR Platform API",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
         docs_url=None if production else "/docs",
         redoc_url=None,
         openapi_url=None if production else "/openapi.json",
     )
-
     app.state.session_factory = session_factory
     app.state.settings = settings
     app.state.engine = engine
@@ -218,30 +222,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # --------------------------------------------------
-    # Request protections
+    # Request protections and error handling
     # --------------------------------------------------
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         origin = request.headers.get("origin")
-        if (
-            request.method not in {"GET", "HEAD", "OPTIONS"}
-            and origin
-            and origin not in settings.frontend_origins
-        ):
-            return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
-
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in settings.frontend_origins:
+            return JSONResponse({"detail": t("origin_not_allowed")}, status_code=403)
         response = await call_next(request)
-
         path = request.url.path
-        # Static assets may be cached but must be revalidated; everything else
-        # (API responses and pages with personal data) is never stored.
-        response.headers["Cache-Control"] = "no-cache" if path.startswith("/assets/") else "no-store"
+        if path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "no-cache"  # cacheable, but always revalidated
+        else:
+            response.headers.setdefault("Cache-Control", "no-store")
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        if path != "/docs":  # Swagger UI loads its own scripts (development only).
+        if path != "/docs" and "Content-Security-Policy" not in response.headers:
             response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
         if settings.cookie_secure:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
@@ -249,8 +248,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
-        # Browser page routes get a redirect instead of a raw JSON error:
-        # expired sessions go to sign-in, wrong-role pages go back home.
+        # Browser page routes get a redirect instead of a raw JSON error.
         is_page = (
             request.method == "GET"
             and not request.url.path.startswith(("/api/", "/assets/"))
@@ -259,6 +257,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if is_page and exc.status_code == 401:
             return RedirectResponse("/?expired=1", status_code=303)
         if is_page and exc.status_code == 403:
+            if (exc.headers or {}).get(PASSWORD_CHANGE_HEADER):
+                return RedirectResponse("/change-password", status_code=303)
             with session_factory() as db:
                 auth = find_session(request, db)
             return RedirectResponse(home_for(auth[1]) if auth else "/", status_code=303)
@@ -266,16 +266,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
-        # Do not echo submitted values (e.g. passwords) in errors.
-        errors = [
-            {
-                "loc": list(error["loc"]),
-                "msg": error["msg"].removeprefix("Value error, "),
-                "type": error["type"],
-            }
-            for error in exc.errors()
-        ]
+        # Arabic messages; submitted values (e.g. passwords) are never echoed.
+        errors = [{"loc": list(e["loc"]), "msg": validation_message(e), "type": e["type"]} for e in exc.errors()]
         return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request, exc):
+        log.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse({"detail": t("server_error")}, status_code=500)
 
     # --------------------------------------------------
     # Dependencies
@@ -286,7 +284,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield db
 
     def csrf_for(login_session: LoginSession) -> str:
-        # Stable for the whole session (so several tabs and parallel requests
+        # Stable for the whole session (several tabs and parallel requests
         # share one valid token) and unforgeable without the server key.
         return hmac.new(secret_key, login_session.token_hash.encode(), hashlib.sha256).hexdigest()
 
@@ -304,10 +302,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return None
         return login_session, user
 
-    def get_current_session(request: Request, db: Session = Depends(get_db)):
+    def get_session_any(request: Request, db: Session = Depends(get_db)):
+        """Signed in, even if a password change is still required."""
         auth = find_session(request, db)
         if auth is None:
-            raise HTTPException(status_code=401, detail="Sign in required")
+            raise HTTPException(status_code=401, detail=t("sign_in_required"))
+        return auth
+
+    def get_current_session(auth=Depends(get_session_any)):
+        if auth[1].must_change_password:
+            raise HTTPException(status_code=403, detail=t("password_change_required"),
+                                headers={PASSWORD_CHANGE_HEADER: "1"})
         return auth
 
     def get_current_user(auth=Depends(get_current_session)):
@@ -315,53 +320,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def require_admin(user: User = Depends(get_current_user)):
         if user.role != "admin":
-            raise HTTPException(status_code=403, detail="Admin access required")
+            raise HTTPException(status_code=403, detail=t("admin_required"))
         return user
 
     def require_user(user: User = Depends(get_current_user)):
         if user.role != "user":
-            raise HTTPException(status_code=403, detail="Employee access required")
+            raise HTTPException(status_code=403, detail=t("employee_required"))
         return user
 
     def require_course_viewer(user: User = Depends(get_current_user)):
         return user
 
-    def require_csrf(request: Request, auth=Depends(get_current_session)):
+    def require_csrf(request: Request, auth=Depends(get_session_any)):
         token = request.headers.get("X-CSRF-Token", "")
         if not token or not hmac.compare_digest(token, csrf_for(auth[0])):
-            raise HTTPException(status_code=403, detail="Invalid CSRF token")
+            raise HTTPException(status_code=403, detail=t("csrf_invalid"), headers={"X-CSRF-Invalid": "1"})
         return auth
 
     common = dict(get_db=get_db, require_user=require_user, require_csrf=require_csrf)
-
     app.include_router(create_salary_router(**common, service=request_service))
     app.include_router(create_hr_letter_router(**common, service=request_service))
     app.include_router(create_holidays_router(**common, service=request_service))
     app.include_router(create_insurance_router(**common, service=request_service))
     app.include_router(create_insurance_change_router(**common, service=request_service))
-    app.include_router(
-        create_requests_router(
-            **common,
-            require_admin=require_admin,
-            service=request_service,
-            business_timezone=settings.business_timezone,
-        )
-    )
+    app.include_router(create_requests_router(**common, require_admin=require_admin, service=request_service,
+                                              business_timezone=settings.business_timezone))
     app.include_router(create_activities_router(**common, require_admin=require_admin))
-    app.include_router(
-        create_courses_router(
-            **common,
-            require_admin=require_admin,
-            require_course_viewer=require_course_viewer,
-            business_timezone=settings.business_timezone,
-        )
-    )
-    app.include_router(
-        create_notifications_router(
-            get_db=get_db, get_current_user=get_current_user, require_csrf=require_csrf
-        )
-    )
+    app.include_router(create_courses_router(**common, require_admin=require_admin,
+                                             require_course_viewer=require_course_viewer,
+                                             business_timezone=settings.business_timezone))
+    app.include_router(create_documents_router(**common, get_current_user=get_current_user, require_admin=require_admin))
+    app.include_router(create_notifications_router(get_db=get_db, get_current_user=get_current_user, require_csrf=require_csrf))
     app.include_router(create_audit_router(get_db=get_db, require_admin=require_admin))
+    app.include_router(create_accounts_router(get_db=get_db, require_admin=require_admin, require_csrf=require_csrf))
+    app.include_router(create_profile_router(get_db=get_db, get_session_any=get_session_any, require_csrf_any=require_csrf))
+    app.include_router(create_settings_router(get_db=get_db, require_admin=require_admin, require_csrf=require_csrf))
+    app.include_router(create_automation_router(get_db=get_db, require_admin=require_admin, require_csrf=require_csrf,
+                                                session_factory=session_factory))
+    app.include_router(create_reports_router(get_db=get_db, require_user=require_user, require_admin=require_admin))
 
     # --------------------------------------------------
     # Login throttling
@@ -370,51 +366,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def check_rate_limit(db: Session, key: str, maximum: int, period: int):
         now = int(time.time())
         bucket = digest(f"{key}:{now // period}")
-        result = db.execute(
-            update(LoginLimit).where(LoginLimit.key == bucket).values(hits=LoginLimit.hits + 1)
-        )
+        result = db.execute(update(LoginLimit).where(LoginLimit.key == bucket).values(hits=LoginLimit.hits + 1))
         if not result.rowcount:
             db.add(LoginLimit(key=bucket, hits=1, expires_at=(now // period + 1) * period))
             try:
                 db.commit()
             except IntegrityError:
                 db.rollback()
-                db.execute(
-                    update(LoginLimit)
-                    .where(LoginLimit.key == bucket)
-                    .values(hits=LoginLimit.hits + 1)
-                )
+                db.execute(update(LoginLimit).where(LoginLimit.key == bucket).values(hits=LoginLimit.hits + 1))
         db.commit()
-
         item = db.get(LoginLimit, bucket)
         if item.hits > maximum:
-            raise HTTPException(
-                status_code=429,
-                detail="Too many sign-in attempts. Try again later.",
-                headers={"Retry-After": str(max(1, item.expires_at - now))},
-            )
+            raise HTTPException(status_code=429, detail=t("login_rate_limited"),
+                                headers={"Retry-After": str(max(1, item.expires_at - now))})
 
     # --------------------------------------------------
-    # Shared login logic
+    # Login
     # --------------------------------------------------
 
-    def perform_login(
-        payload: Credentials,
-        request: Request,
-        response: Response,
-        db: Session,
-        expected_role: str | None,
-    ):
+    def perform_login(payload: Credentials, request: Request, response: Response, db: Session, expected_role: str | None):
         identity = payload.identity.strip().casefold()
         ip = request.client.host if request.client else "unknown"
-
         check_rate_limit(db, key=f"ip:{ip}", maximum=30, period=60)
         check_rate_limit(db, key=f"identity:{identity}", maximum=10, period=900)
 
-        user = db.scalar(select(User).where(User.identity == identity))
+        # Employee ID (identity) first; the HR-validated email also works.
+        user = db.scalar(select(User).where(User.identity == identity)) or db.scalar(
+            select(User).where(User.email == identity))
         stored_hash = user.password_hash if user else DUMMY_HASH
         valid_password = passwords.verify(payload.password.get_secret_value(), stored_hash)
-
         if (
             not valid_password
             or not user
@@ -422,106 +402,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             or user.role not in {"admin", "user"}
             or (expected_role and user.role != expected_role)
         ):
-            audit.record(
-                db,
-                "auth.login_failed",
-                actor=user if user else None,
-                request=request,
-                details={"identity": identity[:254]},
-            )
+            audit.record(db, "auth.login_failed", actor=user if user else None, request=request,
+                         details={"identity": identity[:254]})
             db.commit()
-            raise HTTPException(status_code=401, detail="Invalid credentials or account access")
+            raise HTTPException(status_code=401, detail=t("login_failed"))
 
         now = int(time.time())
-
-        # Replace any current session.
         old_token = request.cookies.get(COOKIE_NAME)
         if old_token:
             db.execute(delete(LoginSession).where(LoginSession.token_hash == digest(old_token)))
-
-        # Remove expired records.
         db.execute(delete(LoginSession).where(LoginSession.expires_at <= now))
         db.execute(delete(LoginLimit).where(LoginLimit.expires_at <= now))
 
         token = secrets.token_urlsafe(32)
         lifetime = settings.session_hours * 3600
-        login_session = LoginSession(
-            token_hash=digest(token),
-            user_id=user.id,
-            csrf_hash="",
-            expires_at=now + lifetime,
-        )
+        login_session = LoginSession(token_hash=digest(token), user_id=user.id, csrf_hash="", expires_at=now + lifetime)
         csrf_token = csrf_for(login_session)
         login_session.csrf_hash = digest(csrf_token)
         db.add(login_session)
+        user.last_login_at = now
         audit.record(db, "auth.login", actor=user, request=request)
         db.commit()
 
-        response.set_cookie(
-            key=COOKIE_NAME,
-            value=token,
-            max_age=lifetime,
-            httponly=True,
-            secure=settings.cookie_secure,
-            samesite="lax",
-            path="/",
-        )
-        return LoginResult(
-            user=PublicUser.model_validate(user),
-            redirect_to=home_for(user),
-            csrf_token=csrf_token,
-        )
+        response.set_cookie(key=COOKIE_NAME, value=token, max_age=lifetime, httponly=True,
+                            secure=settings.cookie_secure, samesite="lax", path="/")
+        return LoginResult(user=PublicUser.model_validate(user), redirect_to=home_for(user), csrf_token=csrf_token)
 
-    # --------------------------------------------------
-    # Account and login endpoints
-    # --------------------------------------------------
+    @app.post("/api/v1/auth/register", response_model=PublicUser, status_code=201, dependencies=[Depends(require_csrf)])
+    def register_account(payload: AccountCreate, request: Request, admin: User = Depends(require_admin),
+                         db: Session = Depends(get_db)):
+        """Original email-based account creation (kept for compatibility).
 
-    @app.post(
-        "/api/v1/auth/register",
-        response_model=PublicUser,
-        status_code=201,
-        dependencies=[Depends(require_csrf)],
-    )
-    def register_account(
-        payload: AccountCreate,
-        request: Request,
-        admin: User = Depends(require_admin),
-        db: Session = Depends(get_db),
-    ):
+        New accounts should be created from Employee Management, which uses
+        the employee ID and one-time passwords.
+        """
         try:
             identity = normalize_work_email(payload.identity)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         name = payload.name.strip()
         if not name:
-            raise HTTPException(status_code=422, detail="Name is required")
-
-        if db.scalar(select(User).where(User.identity == identity)):
-            raise HTTPException(status_code=409, detail="Account already exists")
-
-        user = User(
-            identity=identity,
-            name=name,
-            role="user",
-            password_hash=passwords.hash(payload.password.get_secret_value()),
-            active=True,
-        )
+            raise HTTPException(status_code=422, detail=t("v.missing"))
+        if db.scalar(select(User).where(or_(User.identity == identity, User.email == identity))):
+            raise HTTPException(status_code=409, detail=t("account_exists"))
+        now = int(time.time())
+        user = User(identity=identity, name=name, role="user", email=identity, active=True, created_at=now,
+                    password_hash=passwords.hash(payload.password.get_secret_value()), password_changed_at=now)
         db.add(user)
         try:
             db.flush()
-            audit.record(
-                db,
-                "account.created",
-                actor=admin,
-                entity_type="user",
-                entity_id=user.id,
-                request=request,
-                details={"identity": identity, "role": "user"},
-            )
+            audit.record(db, "account.created", actor=admin, entity_type="user", entity_id=user.id, request=request,
+                         details={"identity": identity, "role": "user"})
             db.commit()
         except IntegrityError:
             db.rollback()
-            raise HTTPException(status_code=409, detail="Account already exists")
+            raise HTTPException(status_code=409, detail=t("account_exists"))
         db.refresh(user)
         return user
 
@@ -538,13 +473,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return perform_login(payload, request, response, db, expected_role=None)
 
     @app.get("/api/v1/me", response_model=PublicUser)
-    def me(user: User = Depends(get_current_user)):
-        return user
+    def me(auth=Depends(get_session_any)):
+        return auth[1]
 
     @app.get("/api/v1/auth/csrf")
-    def get_csrf(auth=Depends(get_current_session)):
-        # No longer rotates the token: rotating on every call made parallel
-        # requests and multiple tabs invalidate each other.
+    def get_csrf(auth=Depends(get_session_any)):
         return {"csrf_token": csrf_for(auth[0])}
 
     @app.post("/api/v1/auth/logout", status_code=204)
@@ -552,16 +485,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         db.execute(delete(LoginSession).where(LoginSession.token_hash == auth[0].token_hash))
         audit.record(db, "auth.logout", actor=auth[1], request=request)
         db.commit()
-        response.delete_cookie(
-            key=COOKIE_NAME,
-            path="/",
-            secure=settings.cookie_secure,
-            httponly=True,
-            samesite="lax",
-        )
+        response.delete_cookie(key=COOKIE_NAME, path="/", secure=settings.cookie_secure, httponly=True, samesite="lax")
+
+    @app.get("/api/v1/calendar/today")
+    def calendar_today(auth=Depends(get_session_any), db: Session = Depends(get_db)):
+        """Lets the forms explain the non-working-day rule before submitting."""
+        try:
+            from ..policies import get_policies
+        except ImportError:  # legacy layout
+            from policies import get_policies
+        policies = get_policies(db)
+        today = business_calendar.today()
+        working = business_calendar.is_working_day(today, policies)
+        next_day = business_calendar.next_working_day(today, policies)
+        return {
+            "date": today.isoformat(),
+            "is_working_day": working,
+            "requests_open": working or not policies.block_requests_on_non_working_days,
+            "next_working_day": next_day.isoformat(),
+            "next_working_day_name": t(f"weekday.{next_day.weekday()}"),
+            "working_days": policies.working_days,
+        }
 
     # --------------------------------------------------
-    # Pages
+    # Pages (one Arabic application shell; the browser picks the screen)
     # --------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -571,61 +518,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return RedirectResponse(home_for(auth[1]), status_code=303)
         return FileResponse(frontend_dir / "index.html")
 
-    def workspace_page():
-        return FileResponse(frontend_dir / "workspace.html")
-
-    employee_pages = [
-        "/dashboard",
-        "/hr-services",
-        "/hr-services/salary",
-        "/hr-services/hr-letter",
-        "/hr-services/holidays",
-        "/hr-services/insurance",
-        "/requests",
-        "/courses",
-        "/activities",
-        "/notifications",
-    ]
-    admin_pages = [
-        "/admin/dashboard",
-        "/admin/requests",
-        "/admin/courses",
-        "/admin/activities",
-        "/admin/audit-logs",
-        "/admin/notifications",
-    ]
-
     def add_page(path: str, dependency):
-        def page(user: User = Depends(dependency)):
-            return workspace_page()
+        def page(user=Depends(dependency)):
+            return FileResponse(frontend_dir / "app.html")
 
         app.add_api_route(path, page, methods=["GET"], response_class=HTMLResponse, include_in_schema=False)
 
-    for path in employee_pages:
+    for path in EMPLOYEE_PAGES:
         add_page(path, require_user)
-    for path in admin_pages:
+    for path in ADMIN_PAGES:
         add_page(path, require_admin)
+    for path in SHARED_PAGES:
+        add_page(path, get_session_any)
 
-    # The separate per-service inboxes were merged into Request Management;
-    # keep old bookmarks working.
-    for old_path, category in (
-        ("/admin/hr-inbox", ""),
-        ("/admin/holiday-requests", "holiday"),
-        ("/admin/insurance-requests", "insurance"),
-    ):
+    # Old HR inbox bookmarks lead to the unified Request Management page.
+    for old_path, category in (("/admin/hr-inbox", ""), ("/admin/holiday-requests", "holiday"),
+                               ("/admin/insurance-requests", "insurance")):
         def legacy_page(user: User = Depends(require_admin), category=category):
-            target = "/admin/requests" + (f"?category={category}" if category else "")
-            return RedirectResponse(target, status_code=308)
+            return RedirectResponse("/admin/requests" + (f"?category={category}" if category else ""), status_code=308)
 
         app.add_api_route(old_path, legacy_page, methods=["GET"], include_in_schema=False)
-
-    @app.get("/api/v1/admin/dashboard")
-    def admin_dashboard(user: User = Depends(require_admin)):
-        return {"message": "Admin authentication verified", "name": user.name}
-
-    @app.get("/api/v1/user/dashboard")
-    def user_dashboard(user: User = Depends(require_user)):
-        return {"message": "Employee authentication verified", "name": user.name}
 
     # --------------------------------------------------
     # Health checks
@@ -642,7 +554,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             with engine.connect() as connection:
                 connection.execute(text("SELECT 1"))
-        except Exception:  # noqa: BLE001 - report any database failure as not ready
+        except Exception:  # noqa: BLE001
             log.exception("Readiness check failed")
             return JSONResponse({"status": "unavailable", "database": "error"}, status_code=503)
         return {"status": "ok", "database": "ok"}

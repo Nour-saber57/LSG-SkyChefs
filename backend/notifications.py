@@ -69,6 +69,39 @@ def notify(
     return entry
 
 
+def notify_many(
+    db: Session,
+    user_ids: list[int],
+    kind: str,
+    title: str,
+    body: str = "",
+    link: str | None = None,
+    dedupe_prefix: str | None = None,
+) -> int:
+    """Notify many users with a few queries (e.g. publishing to all employees).
+
+    With ``dedupe_prefix`` each user's key is ``<prefix>:<user_id>``; users
+    who already received it are skipped. Returns the number created.
+    """
+    if not user_ids:
+        return 0
+    existing: set[str] = set()
+    if dedupe_prefix:
+        keys = [f"{dedupe_prefix}:{uid}" for uid in user_ids]
+        for start in range(0, len(keys), 500):
+            existing.update(db.scalars(select(Notification.dedupe_key).where(Notification.dedupe_key.in_(keys[start:start + 500]))))
+    now = int(time.time())
+    created = 0
+    for uid in user_ids:
+        key = f"{dedupe_prefix}:{uid}" if dedupe_prefix else None
+        if key and key in existing:
+            continue
+        db.add(Notification(user_id=uid, kind=kind, title=title[:200], body=body, link=link,
+                            dedupe_key=key, created_at=now))
+        created += 1
+    return created
+
+
 class NotificationView(BaseModel):
     id: int
     kind: str

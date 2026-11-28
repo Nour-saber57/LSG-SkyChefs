@@ -49,6 +49,9 @@ class HRRequest(Base):
     updated_at: Mapped[int] = mapped_column(Integer)
     due_at: Mapped[int | None] = mapped_column(Integer, index=True)
     completed_at: Mapped[int | None] = mapped_column(Integer)
+    # HR administrator who took the latest decision (approve/reject/respond).
+    decided_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[int | None] = mapped_column(Integer)
     # Where a record migrated from the original per-service tables came from.
     legacy_source: Mapped[str | None] = mapped_column(String(40))
     legacy_id: Mapped[int | None] = mapped_column(Integer)

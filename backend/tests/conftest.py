@@ -2,6 +2,7 @@
 with synthetic accounts. No real employee data is used."""
 
 import warnings
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -9,11 +10,33 @@ warnings.filterwarnings("ignore", category=DeprecationWarning, module="fastapi.t
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from backend import business_calendar  # noqa: E402
 from backend.config import Settings  # noqa: E402
-from backend.database import User  # noqa: E402
-from backend.login.main import create_app, passwords  # noqa: E402
+from backend.database import Department, User  # noqa: E402
+from backend.login.main import create_app  # noqa: E402
+from backend.security import passwords  # noqa: E402
 
 PASSWORD = "Synthetic-Pass-1234"
+
+
+def cairo(year, month, day, hour=10, minute=0) -> int:
+    return int(datetime(year, month, day, hour, minute, tzinfo=business_calendar.tz()).timestamp())
+
+
+def next_working_moment() -> int:
+    """10:00 Cairo time on the next Sunday–Thursday (today if it is one)."""
+    day = datetime.now(business_calendar.tz()).date()
+    while day.weekday() not in (6, 0, 1, 2, 3):
+        day += timedelta(days=1)
+    return cairo(day.year, day.month, day.day)
+
+
+@pytest.fixture(autouse=True)
+def working_day_clock():
+    """Business rules see a working day unless a test sets another time."""
+    business_calendar.freeze(next_working_moment())
+    yield
+    business_calendar.freeze(None)
 
 
 def make_settings(tmp_path, **overrides):
@@ -24,6 +47,7 @@ def make_settings(tmp_path, **overrides):
         allowed_hosts=["testserver"],
         secret_key="test-secret-key-not-for-production",
         backup_before_migrate=False,
+        run_automation_in_process=False,
     )
     values.update(overrides)
     return Settings(**values)
@@ -37,18 +61,20 @@ class Portal:
         self.factory = app.state.session_factory
         self._password_hash = passwords.hash(PASSWORD)
 
-    def add_user(self, identity, name, role="user", active=True):
+    def add_user(self, identity, name, role="user", active=True, department=None, email=None):
         with self.factory() as db:
-            user = User(
-                identity=identity.strip().casefold(),  # as account creation does
-                name=name,
-                role=role,
-                password_hash=self._password_hash,
-                active=active,
-            )
+            department_id = None
+            if department:
+                department_id = db.query(Department.id).filter(Department.name == department).scalar()
+            user = User(identity=identity.strip().casefold(), name=name, role=role, active=active,
+                        password_hash=self._password_hash, department_id=department_id, email=email)
             db.add(user)
             db.commit()
             return user.id
+
+    def department_id(self, name):
+        with self.factory() as db:
+            return db.query(Department.id).filter(Department.name == name).scalar()
 
     def client(self):
         return TestClient(self.app)
@@ -68,6 +94,6 @@ def portal(tmp_path):
         p = Portal(app)
         p.admin_id = p.add_user("hr.admin@example.com", "Hana Admin", role="admin")
         p.admin2_id = p.add_user("hr.second@example.com", "Omar Admin", role="admin")
-        p.emp1_id = p.add_user("emp.one@example.com", "Employee One")
-        p.emp2_id = p.add_user("E1002", "Employee Two")
+        p.emp1_id = p.add_user("emp.one@example.com", "Employee One", department="العمليات")
+        p.emp2_id = p.add_user("E1002", "Employee Two", department="التموين")
         yield p

@@ -3,6 +3,7 @@ import time
 
 from sqlalchemy import select, update
 
+from backend import business_calendar
 from backend.audit import AuditLog
 from backend.hr_requests.models import HRRequest
 from backend.notifications import Notification
@@ -106,7 +107,7 @@ def test_salary_inquiry_full_lifecycle(portal):
     # Private HR notes and staff names never reach the employee.
     assert "Checked with payroll team (internal)." not in str(seen)
     assert "Hana Admin" not in str(seen)
-    assert {e["actor_name"] for e in seen["timeline"]} <= {"You", "HR"}
+    assert {e["actor_name"] for e in seen["timeline"]} <= {"you", "hr"}
 
 
 def test_holiday_approval_and_rejection(portal):
@@ -182,8 +183,8 @@ def test_assignment(portal):
     assert [r["id"] for r in mine["items"]] == [request_id]
     assert admin.get("/api/v1/admin/requests?assigned=unassigned").json()["total"] == 0
     # The assignee is notified; assignment is internal and hidden from the employee.
-    titles = [n["title"] for n in second_admin.get("/api/v1/notifications").json()["items"]]
-    assert any("assigned" in t for t in titles)
+    kinds = [n["kind"] for n in second_admin.get("/api/v1/notifications").json()["items"]]
+    assert "request.assigned" in kinds
     assert "assigned" not in [e["kind"] for e in employee.get(f"/api/v1/requests/{request_id}").json()["timeline"]]
 
 
@@ -205,21 +206,16 @@ def test_priority_deadline_and_overdue(portal):
     assert admin.patch(f"/api/v1/admin/requests/{request_id}", json={"priority": "extreme"}).status_code == 422
 
 
-def test_sla_sets_deadline(portal, tmp_path):
-    from fastapi.testclient import TestClient
+def test_deadline_uses_working_days(portal):
+    """Provisional targets: salary 3 working days; Friday and Saturday skipped."""
+    from backend.tests.conftest import cairo
 
-    from backend.login.main import create_app
-    from backend.tests.conftest import Portal, make_settings
-
-    app = create_app(make_settings(tmp_path / "sla", request_sla_hours={"salary": 48}))
-    (tmp_path / "sla").mkdir()
-    with TestClient(app):
-        p = Portal(app)
-        p.add_user("sla@example.com", "SLA Employee")
-        created = submit_salary(p.login("sla@example.com"))
-        with p.factory() as db:
-            entry = db.get(HRRequest, created["id"])
-            assert entry.due_at - entry.created_at == 48 * 3600
+    business_calendar.freeze(cairo(2026, 12, 3, 11))  # Thursday 11:00 Cairo
+    created = submit_salary(portal.login("emp.one@example.com"))
+    with portal.factory() as db:
+        entry = db.get(HRRequest, created["id"])
+        # Thu -> Sun (1), Mon (2), Tue (3): Tuesday 8 December 11:00.
+        assert entry.due_at == cairo(2026, 12, 8, 11)
 
 
 def test_admin_filters_and_search(portal):
@@ -260,7 +256,7 @@ def test_notifications_flow(portal):
 
     acknowledgment = employee.get("/api/v1/notifications").json()
     assert acknowledgment["unread"] == 1
-    assert "received" in acknowledgment["items"][0]["title"]
+    assert acknowledgment["items"][0]["title"].startswith("استلمنا طلبك SAL-")
     assert admin.get("/api/v1/notifications/unread-count").json()["unread"] == 1
     assert portal.login("hr.second@example.com").get("/api/v1/notifications/unread-count").json()["unread"] == 1
 
@@ -268,7 +264,7 @@ def test_notifications_flow(portal):
     admin.post(f"/api/v1/admin/requests/{request_id}/messages", json={"body": "Private", "internal": True})
     items = employee.get("/api/v1/notifications").json()["items"]
     assert len(items) == 2  # internal note does not notify the employee
-    assert items[0]["title"].startswith("HR responded to your request SAL-")
+    assert items[0]["title"].startswith("ردّت الموارد البشرية على طلبك SAL-")
     assert items[0]["body"] == "Answer"
 
     # Ownership: another user cannot mark this notification read.
@@ -335,7 +331,7 @@ def test_stats_use_real_data(portal):
     request_id = submit_salary(employee)["id"]
     submit_holiday(employee)
     with portal.factory() as db:
-        db.execute(update(HRRequest).where(HRRequest.id == request_id).values(created_at=int(time.time()) - 7200))
+        db.execute(update(HRRequest).where(HRRequest.id == request_id).values(created_at=business_calendar.now() - 7200))
         db.commit()
     admin.post(f"/api/v1/admin/requests/{request_id}/transition", json={"to_status": "responded", "message": "x"})
     admin.post(f"/api/v1/admin/requests/{request_id}/transition", json={"to_status": "resolved"})

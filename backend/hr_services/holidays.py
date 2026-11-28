@@ -11,11 +11,13 @@ try:
     from ..hr_requests import workflow
     from ..hr_requests.models import HRRequest
     from ..hr_requests.schemas import RequestSubmitted, submitted
+    from ..i18n import t
 except ImportError:  # started from inside backend/ (legacy layout)
     from database import Base, User
     from hr_requests import workflow
     from hr_requests.models import HRRequest
     from hr_requests.schemas import RequestSubmitted, submitted
+    from i18n import t
 
 MAX_HOLIDAY_DAYS = 366
 
@@ -49,9 +51,9 @@ class HolidayRequestCreate(BaseModel):
     @model_validator(mode="after")
     def validate_date_range(self):
         if self.end_date < self.start_date:
-            raise ValueError("The end date must be on or after the start date.")
+            raise ValueError(t("holiday_range"))
         if (self.end_date - self.start_date).days + 1 > MAX_HOLIDAY_DAYS:
-            raise ValueError("A holiday request cannot be longer than one year.")
+            raise ValueError(t("holiday_too_long"))
         return self
 
 
@@ -89,11 +91,12 @@ def create_holidays_router(get_db, require_user, require_csrf, service) -> APIRo
         employee: User = Depends(require_user),
         db: Session = Depends(get_db),
     ):
+        service.ensure_submissions_open(db)
         overlap = find_overlap(db, employee.id, payload.start_date, payload.end_date)
         if overlap:
             raise HTTPException(
                 status_code=409,
-                detail=f"These dates overlap your holiday request {overlap.reference}.",
+                detail=t("holiday_overlap", reference=overlap.reference),
             )
         days = (payload.end_date - payload.start_date).days + 1
         entry = service.submit(
@@ -106,9 +109,9 @@ def create_holidays_router(get_db, require_user, require_csrf, service) -> APIRo
                 "end_date": payload.end_date.isoformat(),
                 "calendar_days": days,
             },
-            subject=f"Holiday {payload.start_date.isoformat()} to {payload.end_date.isoformat()} ({days} day{'s' if days != 1 else ''})",
+            subject=f"إجازة من {payload.start_date.isoformat()} إلى {payload.end_date.isoformat()} ({days} يوم)",
             http_request=http_request,
         )
-        return submitted(entry, "Your holiday request was sent to HR.")
+        return submitted(entry)
 
     return router

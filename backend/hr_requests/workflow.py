@@ -57,6 +57,8 @@ FINAL_STATUSES = frozenset({RESOLVED, REJECTED, COMPLETED, CANCELLED})
 AWAITING_HR = frozenset({PENDING, UNDER_REVIEW})
 # Transitions that must carry an explanation for the employee.
 MESSAGE_REQUIRED = frozenset({RESPONDED, REJECTED})
+# Statuses that record the deciding HR administrator.
+DECISION_STATUSES = frozenset({RESPONDED, APPROVED, REJECTED})
 # Transitions only the employee who owns the request may perform.
 EMPLOYEE_TRANSITIONS = frozenset({CANCELLED})
 

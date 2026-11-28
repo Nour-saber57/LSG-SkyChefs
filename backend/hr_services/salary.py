@@ -56,6 +56,6 @@ def create_salary_router(get_db, require_user, require_csrf, service) -> APIRout
         entry = service.submit(
             db, employee, "salary", payload.message, http_request=http_request
         )
-        return submitted(entry, "Your salary inquiry was sent to HR.")
+        return submitted(entry)
 
     return router

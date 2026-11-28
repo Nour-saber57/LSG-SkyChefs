@@ -20,12 +20,18 @@ from sqlalchemy.orm import Session, aliased
 
 from . import workflow
 from .models import HRRequest, RequestEvent
-from .service import RequestService, is_overdue
+from .service import RequestService, category_label, is_overdue, status_label
 
 try:
+    from .. import business_calendar
     from ..database import User
+    from ..documents import DocumentView, document_views
+    from ..policies import get_policies
 except ImportError:  # started from inside backend/ (legacy layout)
+    import business_calendar
     from database import User
+    from documents import DocumentView, document_views
+    from policies import get_policies
 
 
 def _dt(value: int | None) -> datetime | None:
@@ -74,6 +80,8 @@ class EmployeeRequestDetail(RequestSummary):
     message: str
     details: dict[str, Any]
     can_cancel: bool
+    can_attach: bool
+    documents: list[DocumentView]
     timeline: list[TimelineEntry]
 
 
@@ -90,6 +98,9 @@ class AdminRequestDetail(AdminRequestSummary):
     details: dict[str, Any]
     legacy_source: str | None
     allowed_transitions: list[str]
+    decided_by: PersonRef | None
+    decided_at: datetime | None
+    documents: list[DocumentView]
     timeline: list[TimelineEntry]
 
 
@@ -142,9 +153,9 @@ def _summary_fields(entry: HRRequest) -> dict:
         id=entry.id,
         reference=entry.reference,
         category=entry.category,
-        category_label=workflow.CATEGORIES[entry.category].label,
+        category_label=category_label(entry.category),
         status=entry.status,
-        status_label=workflow.STATUS_LABELS[entry.status],
+        status_label=status_label(entry.status),
         subject=entry.subject,
         created_at=_dt(entry.created_at),
         updated_at=_dt(entry.updated_at),
@@ -165,9 +176,9 @@ def _timeline(db: Session, entry: HRRequest, *, for_employee: bool) -> list[Time
     for event, name, role in db.execute(query):
         if for_employee:
             # Employees see "You" or "HR", not individual staff names.
-            actor_name = "You" if event.actor_id == entry.employee_id else ("HR" if role else "System")
+            actor_name = "you" if event.actor_id == entry.employee_id else ("hr" if role else "system")
         else:
-            actor_name = name or "System"
+            actor_name = name or "system"
         items.append(
             TimelineEntry(
                 id=event.id,
@@ -199,6 +210,14 @@ def create_requests_router(
     router = APIRouter(tags=["HR requests"])
     tz = ZoneInfo(business_timezone)
 
+    def view_conditions(db: Session, view: str | None) -> list:
+        """'active' = open, or closed within the retention window; 'history' = the rest."""
+        if view not in ("active", "history"):
+            return []
+        cutoff = business_calendar.now() - get_policies(db).active_request_days * 86400
+        active = or_(HRRequest.status.not_in(workflow.FINAL_STATUSES), HRRequest.updated_at >= cutoff)
+        return [active] if view == "active" else [~active]
+
     def date_conditions(submitted_from: date | None, submitted_to: date | None) -> list:
         conditions = []
         if submitted_from:
@@ -219,10 +238,11 @@ def create_requests_router(
         status: Annotated[str | None, Query(max_length=30)] = None,
         submitted_from: date | None = None,
         submitted_to: date | None = None,
+        view: Literal["active", "history", "all"] = "all",
         page: Annotated[int, Query(ge=1)] = 1,
         page_size: Annotated[int, Query(ge=1, le=100)] = 20,
     ):
-        conditions = [HRRequest.employee_id == employee.id]
+        conditions = [HRRequest.employee_id == employee.id] + view_conditions(db, view)
         if category:
             conditions.append(HRRequest.category == category)
         if status == "open":
@@ -271,6 +291,8 @@ def create_requests_router(
             can_cancel=bool(
                 workflow.allowed_transitions(entry.category, entry.status, by_employee=True)
             ),
+            can_attach=entry.status not in workflow.FINAL_STATUSES,
+            documents=document_views(db, request_id=entry.id, include_internal=False),
             timeline=_timeline(db, entry, for_employee=True),
         )
 
@@ -331,11 +353,12 @@ def create_requests_router(
         submitted_from: date | None = None,
         submitted_to: date | None = None,
         sort: Literal["newest", "oldest", "due", "updated"] = "newest",
+        view: Literal["active", "history", "all"] = "all",
         page: Annotated[int, Query(ge=1)] = 1,
         page_size: Annotated[int, Query(ge=1, le=100)] = 25,
     ):
-        now = int(time.time())
-        conditions = []
+        now = business_calendar.now()
+        conditions = view_conditions(db, view)
         if category:
             conditions.append(HRRequest.category == category)
         if status == "open":
@@ -397,7 +420,7 @@ def create_requests_router(
         dependencies=[Depends(require_admin)],
     )
     def admin_request_stats(db: Session = Depends(get_db), days: Annotated[int, Query(ge=7, le=365)] = 30):
-        now = int(time.time())
+        now = business_calendar.now()
         by_status = dict(db.execute(select(HRRequest.status, func.count()).group_by(HRRequest.status)).all())
         by_category = dict(
             db.execute(select(HRRequest.category, func.count()).group_by(HRRequest.category)).all()
@@ -440,7 +463,7 @@ def create_requests_router(
             )
         ]
         # Daily submissions in the business timezone.
-        start_day = datetime.now(tz).date() - timedelta(days=days - 1)
+        start_day = business_calendar.today() - timedelta(days=days - 1)
         start_ts = _day_bounds(start_day, tz)[0]
         trend = {(start_day + timedelta(days=i)).isoformat(): 0 for i in range(days)}
         for (created_at,) in db.execute(
@@ -488,9 +511,9 @@ def create_requests_router(
     def request_meta():
         return {
             "categories": [
-                {"key": c.key, "label": c.label, "flow": c.flow} for c in workflow.CATEGORIES.values()
+                {"key": c.key, "label": category_label(c.key), "flow": c.flow} for c in workflow.CATEGORIES.values()
             ],
-            "statuses": workflow.STATUS_LABELS,
+            "statuses": {s: status_label(s) for s in workflow.STATUS_LABELS},
             "priorities": list(workflow.PRIORITIES),
             "message_required": sorted(workflow.MESSAGE_REQUIRED),
         }
@@ -498,8 +521,12 @@ def create_requests_router(
     def admin_detail(db: Session, entry: HRRequest) -> AdminRequestDetail:
         employee = db.get(User, entry.employee_id)
         assignee = db.get(User, entry.assigned_to_id) if entry.assigned_to_id else None
+        decider = db.get(User, entry.decided_by_id) if entry.decided_by_id else None
         return AdminRequestDetail(
-            **admin_summary(entry, employee, assignee, int(time.time())),
+            **admin_summary(entry, employee, assignee, business_calendar.now()),
+            decided_by=PersonRef(id=decider.id, name=decider.name) if decider else None,
+            decided_at=_dt(entry.decided_at),
+            documents=document_views(db, request_id=entry.id, include_internal=True),
             message=entry.message,
             details=entry.details or {},
             legacy_source=entry.legacy_source,
