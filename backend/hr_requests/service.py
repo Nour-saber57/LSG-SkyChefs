@@ -364,6 +364,18 @@ def _admin_link(entry: HRRequest) -> str:
     return f"/admin/requests?id={entry.id}"
 
 
+# Employee-facing wording for each status change.
+STATUS_MESSAGES = {
+    workflow.UNDER_REVIEW: "HR is reviewing your request {ref}",
+    workflow.RESPONDED: "HR responded to your request {ref}",
+    workflow.RESOLVED: "Your request {ref} was resolved",
+    workflow.APPROVED: "Your request {ref} was approved",
+    workflow.REJECTED: "Your request {ref} was not approved",
+    workflow.COMPLETED: "Your request {ref} was completed",
+    workflow.CANCELLED: "Your request {ref} was cancelled",
+}
+
+
 @on("request.created")
 def _notify_created(db: Session, request: HRRequest, actor: User, **_):
     label = workflow.CATEGORIES[request.category].label
@@ -371,7 +383,7 @@ def _notify_created(db: Session, request: HRRequest, actor: User, **_):
         db,
         request.employee_id,
         "request.created",
-        f"We received your {label.lower()} ({request.reference})",
+        f"We received your request {request.reference} ({label})",
         "HR will review it and you will be notified when it is updated.",
         _employee_link(request),
         dedupe_key=f"request:{request.id}:created:employee",
@@ -382,7 +394,7 @@ def _notify_created(db: Session, request: HRRequest, actor: User, **_):
             db,
             admin_id,
             "request.created",
-            f"New {label.lower()} {request.reference} from {actor.name}",
+            f"New request {request.reference} ({label}) from {actor.name}",
             request.subject,
             _admin_link(request),
             dedupe_key=f"request:{request.id}:created:admin:{admin_id}",
@@ -397,7 +409,7 @@ def _notify_status(db: Session, request: HRRequest, actor: User, event: RequestE
             db,
             request.employee_id,
             "request.status_changed",
-            f"Your request {request.reference} is now {status.lower()}",
+            STATUS_MESSAGES[request.status].format(ref=request.reference),
             event.body or "",
             _employee_link(request),
             dedupe_key=f"request:{request.id}:event:{event.id}:employee",

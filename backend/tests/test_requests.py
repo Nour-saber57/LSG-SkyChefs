@@ -268,7 +268,8 @@ def test_notifications_flow(portal):
     admin.post(f"/api/v1/admin/requests/{request_id}/messages", json={"body": "Private", "internal": True})
     items = employee.get("/api/v1/notifications").json()["items"]
     assert len(items) == 2  # internal note does not notify the employee
-    assert "responded" in items[0]["title"] and items[0]["body"] == "Answer"
+    assert items[0]["title"].startswith("HR responded to your request SAL-")
+    assert items[0]["body"] == "Answer"
 
     # Ownership: another user cannot mark this notification read.
     other = portal.login("e1002")

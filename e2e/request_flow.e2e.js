@@ -135,7 +135,7 @@ async function signIn(browser, identity) {
       await admin.page.click('#admin-request-detail button:has-text("Send response")');
       await admin.page.waitForSelector('#admin-request-detail .status:has-text("Responded")');
       const text = await admin.page.locator("#admin-request-detail").innerText();
-      assert.ok(!/\bnull\b|undefined/.test(text), "detail view shows a raw null/undefined");
+      assert.ok(!/\[object|\bnull\b|undefined/.test(text), "detail view shows raw object/null text");
       await admin.page.screenshot({ path: path.join(shots, "3-admin-request-detail.png"), fullPage: true });
     });
 
@@ -147,8 +147,23 @@ async function signIn(browser, identity) {
       assert.ok(detail.includes("Checked with payroll"));
       assert.ok(!detail.includes("Payroll ticket 4411"));
       assert.ok(!detail.includes("Hana Admin"));
-      assert.ok(!/\bnull\b|undefined/.test(detail));
+      assert.ok(!/\[object|\bnull\b|undefined/.test(detail));
       await employee.page.screenshot({ path: path.join(shots, "4-employee-response.png"), fullPage: true });
+    });
+
+    await step("HR sees holiday details correctly formatted", async () => {
+      const holiday = await employee.page.evaluate(async () => {
+        const csrf = (await (await fetch("/api/v1/auth/csrf")).json()).csrf_token;
+        const r = await fetch("/api/v1/hr/services/holidays/requests", { method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify({ start_date: "2026-12-20", end_date: "2026-12-24", reason: "Family visit" }) });
+        return r.json();
+      });
+      await admin.page.goto(base + `/admin/requests?id=${holiday.id}`);
+      await admin.page.waitForSelector("#admin-request-detail dl.details");
+      const text = await admin.page.locator("#admin-request-detail").innerText();
+      assert.ok(text.includes("First day") && text.includes("2026-12-20"), "holiday dates shown");
+      assert.ok(!/\[object|\bnull\b|undefined/.test(text), "detail view shows raw object/null text");
     });
 
     await step("employee gets notifications and can open them", async () => {
