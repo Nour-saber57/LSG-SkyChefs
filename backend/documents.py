@@ -22,9 +22,9 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import Boolean, ForeignKey, Integer, String, func, or_, select
+from sqlalchemy import Boolean, ForeignKey, Integer, LargeBinary, String, func, or_, select
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
 try:
@@ -47,6 +47,21 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from policies import get_policies
 
 DOCUMENTS_DIR = Path(os.environ.get("DOCUMENTS_DIR", str(BACKEND_DIR / "uploads" / "documents"))).resolve()
+
+# Set from the application settings at start-up (see configure()).
+STORAGE = "filesystem"
+UPLOAD_CAP_MB = 0.0
+
+
+def configure(settings) -> None:
+    global STORAGE, UPLOAD_CAP_MB
+    STORAGE = settings.file_storage
+    UPLOAD_CAP_MB = settings.upload_cap_mb
+
+
+def upload_limit_mb(policy_mb: float) -> float:
+    return min(policy_mb, UPLOAD_CAP_MB) if UPLOAD_CAP_MB else policy_mb
+
 
 CONTENT_TYPES = {
     "pdf": "application/pdf",
@@ -77,6 +92,8 @@ class Document(Base):
     created_at: Mapped[int] = mapped_column(Integer, index=True)
     deleted_at: Mapped[int | None] = mapped_column(Integer)
     deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # File bytes when FILE_STORAGE=database (hosts without a persistent disk).
+    content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
 
 class DocumentView(BaseModel):
@@ -135,10 +152,11 @@ async def store_upload(db: Session, upload: UploadFile) -> tuple[str, str, bytes
     allowed = policies.document_allowed_types
     if extension not in allowed:
         raise HTTPException(status_code=415, detail=t("doc_type_not_allowed", types=", ".join(allowed)))
-    limit = policies.document_max_mb * 1024 * 1024
+    max_mb = upload_limit_mb(policies.document_max_mb)
+    limit = int(max_mb * 1024 * 1024)
     data = await upload.read(limit + 1)
     if len(data) > limit:
-        raise HTTPException(status_code=413, detail=t("doc_too_large", max_mb=policies.document_max_mb))
+        raise HTTPException(status_code=413, detail=t("doc_too_large", max_mb=f"{max_mb:g}"))
     if not data:
         raise HTTPException(status_code=422, detail=t("doc_empty"))
     if not verify_content(extension, data):
@@ -149,10 +167,12 @@ async def store_upload(db: Session, upload: UploadFile) -> tuple[str, str, bytes
 def save_document(db: Session, *, name: str, extension: str, data: bytes, uploader: User,
                   description: str, internal: bool, request_id: int | None = None,
                   course_id: int | None = None) -> Document:
-    DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
     stored_name = uuid.uuid4().hex
-    (DOCUMENTS_DIR / stored_name).write_bytes(data)
+    if STORAGE != "database":
+        DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
+        (DOCUMENTS_DIR / stored_name).write_bytes(data)
     document = Document(
+        content=data if STORAGE == "database" else None,
         request_id=request_id, course_id=course_id, uploaded_by=uploader.id,
         original_name=name, stored_name=stored_name, extension=extension, size=len(data),
         sha256=hashlib.sha256(data).hexdigest(), description=(description or "").strip()[:500],
@@ -277,23 +297,26 @@ def create_documents_router(get_db, get_current_user, require_user, require_admi
         document = db.get(Document, document_id)
         if document is None or not can_download(db, document, user):
             raise HTTPException(status_code=404, detail=t("doc_not_found"))
-        path = (DOCUMENTS_DIR / document.stored_name).resolve()
-        if path.parent != DOCUMENTS_DIR or not path.is_file():
-            raise HTTPException(status_code=404, detail=t("doc_not_found"))
+        content = document.content
+        path = None
+        if content is None:
+            path = (DOCUMENTS_DIR / document.stored_name).resolve()
+            if path.parent != DOCUMENTS_DIR or not path.is_file():
+                raise HTTPException(status_code=404, detail=t("doc_not_found"))
         audit.record(db, "document.downloaded", actor=user, entity_type="document", entity_id=document.id, request=request)
         db.commit()
         ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", document.original_name) or "document"
-        return FileResponse(
-            path,
-            media_type=CONTENT_TYPES.get(document.extension, "application/octet-stream"),
-            headers={
+        media_type = CONTENT_TYPES.get(document.extension, "application/octet-stream")
+        headers = {
                 # Always a download, never rendered inline in our origin.
                 "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(document.original_name)}",
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, no-store",
                 "Content-Security-Policy": "default-src 'none'; sandbox",
-            },
-        )
+        }
+        if content is not None:
+            return Response(content, media_type=media_type, headers=headers)
+        return FileResponse(path, media_type=media_type, headers=headers)
 
     @router.delete("/api/v1/admin/documents/{document_id}", status_code=204, dependencies=[Depends(require_csrf)])
     def remove(document_id: int, request: Request, admin: User = Depends(require_admin), db: Session = Depends(get_db)):

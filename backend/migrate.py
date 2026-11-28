@@ -16,13 +16,13 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
 
 try:
-    from .config import BACKEND_DIR, Settings, resolve_database_url
+    from .config import BACKEND_DIR, Settings, make_engine
 except ImportError:  # started from inside backend/ (legacy layout)
-    from config import BACKEND_DIR, Settings, resolve_database_url
+    from config import BACKEND_DIR, Settings, make_engine
 
 log = logging.getLogger("skychef.migrate")
 
@@ -73,6 +73,9 @@ def run_migrations(engine: Engine, *, backup: bool = True) -> str | None:
             log.warning("Database backed up to %s before migrating", backup_path)
     config = _alembic_config()
     with engine.begin() as connection:
+        if connection.dialect.name == "postgresql":
+            # Several app instances may start at once: migrate one at a time.
+            connection.execute(text("SELECT pg_advisory_xact_lock(482301)"))
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
     log.warning("Database migrated from %s to %s", current or "an unversioned schema", head)
@@ -87,7 +90,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     settings = Settings()
-    engine = create_engine(resolve_database_url(settings.database_url))
+    engine = make_engine(settings.database_url)
     try:
         if args.status:
             current, head = revisions(engine)

@@ -4,6 +4,7 @@ All settings are read from environment variables (or the repository-level
 ``.env`` file). See ``.env.example`` for the full list.
 """
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -22,7 +23,7 @@ class Settings(BaseSettings):
 
     environment: Literal["development", "test", "production"] = "development"
 
-    database_url: str = "sqlite:///./skychef.db"
+    database_url: str = Field(default_factory=lambda: default_database_url())
     cookie_secure: bool = True
 
     # Signs CSRF tokens. Required in production; a random per-process key is
@@ -77,14 +78,66 @@ class Settings(BaseSettings):
     # Used to put links in emails, e.g. https://hr.example.com
     public_base_url: str = ""
 
+    # Where uploaded documents and course images are kept: "filesystem"
+    # (persistent volume) or "database" (hosts without a persistent disk,
+    # such as Vercel).
+    file_storage: Literal["filesystem", "database"] = "filesystem"
+    # Hard ceiling on upload size in MB regardless of the HR setting
+    # (0 = none). Vercel rejects request bodies above ~4.5 MB.
+    upload_cap_mb: float = Field(default=0, ge=0)
+
+    # Scheduled automation through an HTTP call (e.g. Vercel Cron), which
+    # must send "Authorization: Bearer <CRON_SECRET>".
+    cron_secret: SecretStr | None = None
+
+    # Creates the first HR administrator on an empty database (deployments
+    # without shell access). The account must change its password at first
+    # sign-in; nothing happens once any HR account exists.
+    bootstrap_admin_identity: str = ""
+    bootstrap_admin_name: str = "مسؤول الموارد البشرية"
+    bootstrap_admin_password: SecretStr | None = None
+
 
 def resolve_database_url(database_url: str) -> str:
-    """Resolve ``sqlite:///./file.db`` relative to the backend directory.
+    """Normalise the configured database URL.
 
-    Keeps the database in the same place regardless of the working directory
-    the server is started from (the original behaviour of the project).
+    * ``sqlite:///./file.db`` is resolved relative to the backend directory
+      (the original behaviour of the project);
+    * ``postgres://`` / ``postgresql://`` URLs (as issued by Neon, Heroku,
+      Vercel Postgres...) use the psycopg 3 driver.
     """
     if database_url.startswith("sqlite:///./"):
         database_file = BACKEND_DIR / database_url.removeprefix("sqlite:///./")
         return f"sqlite:///{database_file.as_posix()}"
+    for prefix in ("postgres://", "postgresql://"):
+        if database_url.startswith(prefix):
+            return "postgresql+psycopg://" + database_url.removeprefix(prefix)
     return database_url
+
+
+def default_database_url() -> str:
+    """DATABASE_URL, or the variable names used by hosted PostgreSQL add-ons."""
+    for name in ("DATABASE_URL", "POSTGRES_URL"):
+        if os.environ.get(name):
+            return os.environ[name]
+    return "sqlite:///./skychef.db"
+
+
+def make_engine(database_url: str):
+    """Create the SQLAlchemy engine with settings suited to the database."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    url = resolve_database_url(database_url)
+    options: dict = {"pool_pre_ping": True}
+    if url.startswith("sqlite"):
+        options["connect_args"] = {"check_same_thread": False, "timeout": 30}
+    elif url.startswith("postgresql"):
+        # Hosted poolers (Neon, PgBouncer) run in transaction mode, which does
+        # not support server-side prepared statements.
+        options["connect_args"] = {"prepare_threshold": None}
+        if os.environ.get("VERCEL"):
+            # Serverless instances are short-lived: let the provider's pooler
+            # pool connections instead of keeping them open per instance.
+            options["poolclass"] = NullPool
+    return create_engine(url, **options)

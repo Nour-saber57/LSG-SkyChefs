@@ -1,6 +1,8 @@
 """Shared fixtures: every test gets a fresh, migrated SQLite database file
 with synthetic accounts. No real employee data is used."""
 
+import os
+import uuid
 import warnings
 from datetime import datetime, timedelta
 
@@ -39,10 +41,45 @@ def working_day_clock():
     business_calendar.freeze(None)
 
 
+# Set TEST_POSTGRES_URL (e.g. postgresql://user:pass@127.0.0.1/postgres) to
+# run the whole suite against PostgreSQL: each test gets its own database.
+POSTGRES = os.environ.get("TEST_POSTGRES_URL")
+_created_databases: list[str] = []
+
+
+def _postgres_database() -> str:
+    from sqlalchemy import create_engine, text
+
+    from backend.config import resolve_database_url
+
+    name = f"skychef_test_{uuid.uuid4().hex[:12]}"
+    admin = create_engine(resolve_database_url(POSTGRES), isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.execute(text(f'CREATE DATABASE "{name}"'))
+    admin.dispose()
+    _created_databases.append(name)
+    return POSTGRES.rsplit("/", 1)[0] + f"/{name}"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def drop_postgres_databases():
+    yield
+    if POSTGRES and _created_databases:
+        from sqlalchemy import create_engine, text
+
+        from backend.config import resolve_database_url
+
+        admin = create_engine(resolve_database_url(POSTGRES), isolation_level="AUTOCOMMIT")
+        with admin.connect() as connection:
+            for name in _created_databases:
+                connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        admin.dispose()
+
+
 def make_settings(tmp_path, **overrides):
     values = dict(
         environment="test",
-        database_url=f"sqlite:///{(tmp_path / 'test.db').as_posix()}",
+        database_url=_postgres_database() if POSTGRES else f"sqlite:///{(tmp_path / 'test.db').as_posix()}",
         cookie_secure=False,
         allowed_hosts=["testserver"],
         secret_key="test-secret-key-not-for-production",

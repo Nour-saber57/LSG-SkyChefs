@@ -85,6 +85,9 @@ are kept read-only after their rows were copied into `hr_requests`.
 python -m pytest backend/tests -q
 ```
 
+The same suite runs against PostgreSQL when `TEST_POSTGRES_URL` points to a
+server where the user may create databases (each test gets its own database).
+
 ```bash
 npm install --no-save playwright && npx playwright install chromium
 ```
@@ -107,4 +110,5 @@ Tests use temporary databases and synthetic accounts only.
 * Run one automation worker (`python -m backend.automation.worker`); more are safe.
 * Email/SMS stay off until a provider is configured (`EMAIL_DELIVERY=smtp` + `SMTP_*`).
 * Health checks: `/health` (process) and `/ready` (database).
+* Vercel (demo/staging): see [docs/DEPLOYMENT_VERCEL.md](docs/DEPLOYMENT_VERCEL.md).
 * Never commit `.env`, databases or uploaded files (see `.gitignore`).

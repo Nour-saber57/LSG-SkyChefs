@@ -1,6 +1,9 @@
 """Upgrading an existing database must preserve every record."""
 
+import os
 import sqlite3
+
+import pytest
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect
@@ -52,6 +55,10 @@ def build_legacy_database(path):
     connection.close()
 
 
+sqlite_only = pytest.mark.skipif(bool(os.environ.get("TEST_POSTGRES_URL")), reason="builds a legacy SQLite file")
+
+
+@sqlite_only
 def test_upgrade_preserves_legacy_records(tmp_path):
     database = tmp_path / "test.db"
     build_legacy_database(database)
@@ -98,6 +105,7 @@ def test_upgrade_preserves_legacy_records(tmp_path):
         assert admin.get("/api/v1/admin/requests").json()["total"] == 5
 
 
+@sqlite_only
 def test_migrations_are_idempotent_and_versioned(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'fresh.db'}")
     run_migrations(engine, backup=False)
