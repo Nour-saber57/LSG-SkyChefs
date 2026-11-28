@@ -1,17 +1,19 @@
 # LSG Sky Chefs — HR Services Platform
 
-Internal portal connecting employees with HR: salary inquiries, HR letters,
-holiday and insurance requests with full tracking, courses, activities and
-programs, notifications and an HR monitoring workspace.
+Internal Arabic (right-to-left) portal connecting employees with HR: salary
+inquiries, HR letters, holiday and insurance requests with full tracking and
+document attachments, courses and activities for selected employees or
+departments, automated reminders, and an HR monitoring workspace with employee
+management, reports and an audit log.
 
 * Employees sign in with their employee ID or work email; the server decides
   whether they land in the employee portal or the HR workspace.
 * Every request gets a reference (e.g. `HOL-2026-000042`), a status, a
   timeline and HR replies; private HR notes are never shown to employees.
 
-Documentation: [inspection report](docs/PHASE1_REPORT.md) ·
-[architecture & roadmap](docs/ARCHITECTURE.md) ·
-[open questions](docs/QUESTIONS.md) · [progress](docs/PROGRESS.md)
+Documentation: [requirements & provisional assumptions](docs/REQUIREMENTS.md) ·
+[architecture & roadmap](docs/ARCHITECTURE.md) · [open questions](docs/QUESTIONS.md) ·
+[progress](docs/PROGRESS.md) · [initial inspection report](docs/PHASE1_REPORT.md)
 
 ## Requirements
 
@@ -50,12 +52,18 @@ copied to `skychef.db.backup-<timestamp>` before any migration.
 python -m backend.login.create_account --email hr.person@example.com --name "HR Person" --role admin
 ```
 
-```bash
-python -m backend.login.create_account --identity E1002 --name "Employee Name" --role employee
-```
+After the first HR account exists, HR creates employee accounts on the
+**إدارة الموظفين** (Employee Management) page. Each new account gets a one-time
+password and must choose its own password at first sign-in.
 
-HR administrators can also create employee accounts through
-`POST /api/v1/auth/register` (UI planned with Employee Management).
+### Automation worker
+
+In development the API runs reminders and scheduled jobs itself. In
+production run a separate process and set `RUN_AUTOMATION_IN_PROCESS=false`:
+
+```bash
+python -m backend.automation.worker
+```
 
 ### Database migrations
 
@@ -95,6 +103,8 @@ Tests use temporary databases and synthetic accounts only.
   `--proxy-headers --forwarded-allow-ips=<proxy-ip>` so login rate limiting sees real client IPs.
 * Use PostgreSQL (`DATABASE_URL=postgresql+psycopg://...`), run
   `python -m backend.migrate` during deployment and set `AUTO_MIGRATE=false`.
-* Keep `COURSE_IMAGES_DIR` on a persistent, backed-up volume.
+* Keep `COURSE_IMAGES_DIR` and `DOCUMENTS_DIR` on a persistent, backed-up volume.
+* Run one automation worker (`python -m backend.automation.worker`); more are safe.
+* Email/SMS stay off until a provider is configured (`EMAIL_DELIVERY=smtp` + `SMTP_*`).
 * Health checks: `/health` (process) and `/ready` (database).
 * Never commit `.env`, databases or uploaded files (see `.gitignore`).

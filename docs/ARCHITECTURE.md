@@ -1,307 +1,213 @@
 # Architecture
 
-Status key: ✅ implemented and tested · 🟡 proposed, awaiting approval or business input
+Status key: ✅ implemented and tested · 🟡 proposed / awaiting a decision
 
 ## 1. System overview
 
 ```mermaid
 flowchart LR
-  B[Browser<br/>employee / HR] -->|HTTPS, cookie session + CSRF header| R[Reverse proxy<br/>TLS termination]
+  B[Browser — Arabic RTL UI] -->|HTTPS · session cookie + CSRF header| R[Reverse proxy / TLS]
   R --> A[FastAPI app<br/>backend.login.main]
   A --> DB[(PostgreSQL in production<br/>SQLite in development)]
-  A --> F[(Course images<br/>persistent volume)]
-  W[Job runner 🟡<br/>python -m backend.automation.worker] --> DB
+  A --> F[(Persistent volume:<br/>documents, course images)]
+  W[Automation worker<br/>python -m backend.automation.worker] --> DB
+  W -.->|email / SMS adapters| X[SMTP / SMS provider 🟡]
 ```
 
-One FastAPI process serves the API and the static frontend. A separate job
-runner process (planned) handles time-based automation. No Redis or message
-broker is needed at this scale (see §6).
+Sized for ~1,100 registered users: one application server, one PostgreSQL
+database and one worker process. No Redis, broker or separate frontend
+server. Everything scales out later (more app instances behind the proxy;
+several workers are safe because jobs are claimed atomically).
 
 ## 2. Backend layout
 
 ```
 backend/
-  config.py              Settings (env / .env)                          ✅
-  database.py            Base, User, LoginSession, LoginLimit           ✅
-  models.py              imports every model (Alembic, tests)           ✅
-  migrate.py             run migrations, SQLite backup first            ✅
-  migrations/            Alembic: 0001 baseline, 0002 lifecycle         ✅
-  audit.py               audit_logs + admin API                         ✅
-  notifications.py       in-app notifications + API                     ✅
-  automation/events.py   in-process domain events                       ✅
-  hr_requests/
-    workflow.py          categories, statuses, allowed transitions      ✅
-    models.py            hr_requests, request_events                    ✅
-    service.py           submit / transition / reply / assign + rules   ✅
-    router.py            employee + HR endpoints                        ✅
-  hr_services/, insurance/   per-service submission endpoints           ✅
-  courses/               courses + activities                           ✅
-  login/                 app factory, auth, pages, CLI                  ✅
-  tests/                 pytest suite (isolated SQLite per test)        ✅
-e2e/                     Playwright browser test                        ✅
-frontend/                index.html, workspace.*, requests.js           ✅
+  config.py            environment settings (.env)                         ✅
+  policies.py          HR-editable business rules (DB) + Settings API      ✅
+  business_calendar.py working days, deadlines, Cairo time, test clock     ✅
+  i18n.py              Arabic backend messages (English-ready)             ✅
+  security.py          hashing, password rules, one-time passwords         ✅
+  database.py          User, Department, LoginSession, LoginLimit          ✅
+  accounts.py          employee/department management, profile, password   ✅
+  documents.py         secure attachments (requests, courses)              ✅
+  notifications.py     in-app notifications (+ bulk, dedupe)               ✅
+  audit.py             audit log + API                                     ✅
+  reports.py           HR/employee dashboards, reports, CSV export         ✅
+  hr_requests/         workflow, models, service (rules), router           ✅
+  hr_services/, insurance/   submission endpoints per service              ✅
+  courses/             courses (dashboard.py), activities, audience         ✅
+  automation/          events, jobs (queue), scans, delivery, worker, API  ✅
+  migrations/          Alembic 0001 baseline · 0002 lifecycle · 0003 this phase ✅
+  login/               app factory, auth, pages, CLI                       ✅
+  tests/               94 pytest tests (isolated SQLite per test)          ✅
+frontend/              Arabic RTL app (ES modules, no build step)          ✅
+e2e/                   Playwright end-to-end test                          ✅
 ```
 
 ## 3. Data model
 
 ```mermaid
 erDiagram
-  users ||--o{ login_sessions : has
+  departments ||--o{ users : contains
   users ||--o{ hr_requests : submits
-  users ||--o{ hr_requests : "assigned to (HR)"
+  users ||--o{ hr_requests : "assigned / decided"
   hr_requests ||--o{ request_events : timeline
-  users ||--o{ request_events : actor
+  hr_requests ||--o{ documents : attachments
+  courses ||--o{ documents : materials
+  courses ||--o{ course_recipients : "selected employees"
+  courses ||--o{ course_departments : "selected departments"
+  courses ||--o{ course_decisions : responses
+  activities ||--o{ activity_recipients : "selected employees"
+  activities ||--o{ activity_departments : "selected departments"
   users ||--o{ notifications : receives
+  notifications ||--o{ notification_deliveries : "email / SMS copies"
+  automation_jobs ||--o{ automation_runs : attempts
   users ||--o{ audit_logs : actor
-  users ||--o{ course_decisions : responds
-  courses ||--o{ course_decisions : has
-  activities ||--o{ activity_recipients : "limited to"
-  users ||--o{ activity_recipients : ""
-
-  hr_requests {
-    int id PK
-    string reference UK "SAL-2026-000123"
-    int employee_id FK
-    string category "salary|hr_letter|holiday|insurance|insurance_change"
-    string status
-    string priority "low|normal|high|urgent"
-    int assigned_to_id FK
-    string subject
-    text message
-    json details "service-specific fields"
-    int created_at "UTC epoch"
-    int updated_at
-    int due_at "deadline, nullable"
-    int completed_at
-    string legacy_source "migrated rows only"
-    int legacy_id
-  }
-  request_events {
-    int id PK
-    int request_id FK
-    int actor_id FK
-    string kind "created|status_changed|reply|note|assigned|unassigned|tracking_updated"
-    string from_status
-    string to_status
-    text body
-    bool internal "true = never shown to employees"
-  }
 ```
 
-Design choices:
+Key choices:
 
-* **One request table plus a timeline table** instead of separate
-  `request_responses`, `request_status_history`, `request_assignments` and
-  notes tables. Every entry is a timeline event; `internal` separates private
-  HR notes from employee-visible messages. Simpler queries, one place to
-  enforce visibility.
-* **Service-specific fields in `details` (JSON)**, validated by each service's
-  Pydantic schema before saving. Adding a new HR service needs no migration.
-* **Legacy tables kept read-only.** Migration 0002 copies their rows into
-  `hr_requests` with `legacy_source/legacy_id` (unique) so nothing is lost
-  and the origin of every migrated row is traceable.
-* **Timestamps are UTC epoch integers** (the convention already used by the
-  existing tables). Day boundaries for filters and "has this course ended"
-  are computed in `BUSINESS_TIMEZONE` (Africa/Cairo).
+* **One request table + one timeline table** for every HR service; private HR
+  notes are timeline entries flagged `internal`. Service-specific fields are
+  validated JSON in `details`.
+* **Audiences** (`all` / `selected`) with employee and department link tables.
+  Department membership is resolved at read time, so moving an employee moves
+  their visibility.
+* **Soft deletion everywhere** (courses `deleted_at`, documents `deleted_at`,
+  activities/courses `archived_at`). Nothing employee-related is purged
+  automatically.
+* **Policies in `app_settings`** (key → JSON) with code defaults and
+  validation; values marked provisional until confirmed.
+* **UTC epoch timestamps**; business rules evaluated in Africa/Cairo.
+* Migrations add columns in place (no table rebuild on SQLite) and are
+  verified to upgrade, downgrade and re-upgrade.
 
-## 4. Request lifecycle
-
-Inquiry workflow (salary):
+## 4. Request lifecycle ✅
 
 ```mermaid
 stateDiagram-v2
-  [*] --> pending: employee submits
-  pending --> under_review: HR starts review
-  pending --> responded: HR answers directly (message required)
-  under_review --> responded: HR answers (message required)
-  responded --> under_review: HR reopens
-  responded --> resolved: HR closes
-  pending --> cancelled: employee cancels
-  resolved --> [*]
-  cancelled --> [*]
+  direction LR
+  state "Inquiry (salary)" as I {
+    [*] --> pending
+    pending --> under_review
+    pending --> responded
+    under_review --> responded
+    responded --> under_review
+    responded --> resolved
+    pending --> cancelled
+  }
+  state "Approval (letters, holidays, insurance)" as P {
+    [*] --> p_pending
+    p_pending --> p_review: start review
+    p_review --> approved
+    p_review --> rejected: reason required
+    approved --> completed
+    p_pending --> p_cancelled: employee
+  }
 ```
 
-Approval workflow (HR letter, holiday, insurance, insurance change):
+Submission: working-day check → validation → save → reference
+(`SAL-2026-000123`) → deadline = N working days → acknowledgment to the
+employee → alert to every active HR administrator → audit entry. Only HR
+moves a request forward; only the owner cancels; conditional updates reject
+stale edits; the deciding administrator is recorded.
 
-```mermaid
-stateDiagram-v2
-  [*] --> pending: employee submits
-  pending --> under_review: HR starts review
-  under_review --> approved: HR approves
-  under_review --> rejected: HR rejects (reason required)
-  approved --> completed: HR completes (letter issued, change applied)
-  pending --> cancelled: employee cancels
-  rejected --> [*]
-  completed --> [*]
-  cancelled --> [*]
-```
+## 5. API summary (new in this phase)
 
-Rules enforced in `service.py` (and covered by tests):
-
-* Only transitions listed in `workflow.FLOWS` are accepted (409 otherwise).
-* Only the owning employee may cancel, and only while `pending`.
-* `responded` and `rejected` require a message to the employee.
-* Concurrent edits: the status update is conditional on the status that was
-  read; a stale update returns 409 "updated by someone else".
-* Every change writes a timeline event and an audit entry and raises a domain
-  event in the same transaction.
-* Overdue = has `due_at`, still `pending`/`under_review`, and `due_at` passed.
-* Holidays may not overlap the same employee's pending/approved holidays.
-* **No automatic approvals.** Every decision is made by an authenticated HR user.
-
-🟡 Manager approval (two-step holiday approval) is not modelled until Q-B2 is
-answered; it would add an `awaiting_manager` status to the approval flow.
-
-## 5. API contract (new and changed endpoints)
-
-All JSON. Writes require the session cookie **and** `X-CSRF-Token`.
-
-| Method | Path | Who | Purpose |
-|---|---|---|---|
-| POST | `/api/v1/hr/services/salary/messages` | employee | submit (unchanged URL); now returns `reference`, `status`, `track_url` |
-| POST | `/api/v1/hr/services/hr-letter/requests` | employee | 〃 |
-| POST | `/api/v1/hr/services/holidays/requests` | employee | 〃; 409 on overlapping dates |
-| POST | `/api/v1/hr/services/insurance/requests` | employee | 〃; `employee_code` now optional |
-| POST | `/api/v1/hr/services/insurance/changes` | employee | 〃; **now requires** `{"message": "..."}` |
-| GET | `/api/v1/requests` | employee | own requests; `category,status(open),submitted_from,submitted_to,page,page_size` |
-| GET | `/api/v1/requests/summary` | employee | totals for the dashboard |
-| GET | `/api/v1/requests/{id}` | employee | detail + employee-visible timeline (404 if not owner) |
-| POST | `/api/v1/requests/{id}/cancel` | employee | cancel a pending request |
-| GET | `/api/v1/admin/requests` | HR | inbox; `q,category,status,priority,assigned(me/unassigned/id),overdue,submitted_from/to,sort,page` |
-| GET | `/api/v1/admin/requests/{id}` | HR | detail incl. internal notes and `allowed_transitions` |
-| POST | `/api/v1/admin/requests/{id}/transition` | HR | `{to_status, message?}` |
-| POST | `/api/v1/admin/requests/{id}/messages` | HR | `{body, internal}` reply or private note |
-| POST | `/api/v1/admin/requests/{id}/assign` | HR | `{assignee_id or null}` (active HR staff only) |
-| PATCH | `/api/v1/admin/requests/{id}` | HR | `{priority?, due_at?, clear_due?}` |
-| GET | `/api/v1/admin/requests/stats` | HR | real counts, overdue, average processing time, workload, 30-day trend |
-| GET | `/api/v1/admin/requests/meta`, `/api/v1/admin/staff` | HR | lookup data |
-| GET | `/api/v1/notifications`, `/unread-count` | any | own notifications |
-| POST | `/api/v1/notifications/{id}/read`, `/read-all` | any | mark read |
-| GET | `/api/v1/admin/audit-logs` | HR | paginated audit log |
-| GET | `/api/v1/auth/csrf` | any | **no longer rotates**; returns the session's token |
-| GET | `/ready` | public | database readiness |
-
-Removed (superseded by `/api/v1/admin/requests`): `GET /api/v1/admin/hr/messages`,
-`/holiday-requests`, `/insurance-requests`, `/insurance-changes`. The old HR
-pages `/admin/hr-inbox`, `/admin/holiday-requests`, `/admin/insurance-requests`
-redirect to the filtered inbox.
-
-## 6. Automation architecture
-
-### Decision: database-backed job queue + one worker process (🟡 next step)
-
-| Option | Verdict |
+| Area | Endpoints |
 |---|---|
-| APScheduler in the web process | ✗ Jobs run once *per worker process* (duplicates with `--workers 4`), are lost on restart unless a job store is added, and die with web deploys. |
-| Celery + Redis | ✗ for now. Reliable but adds two services to operate (Redis, Celery beat) for an internal tool of this size. Worth revisiting above ~10k employees or if heavy jobs (bulk PDF) appear. |
-| **Jobs table in the existing database + a small worker** | ✓ Persistent, survives restarts, transactional with the data it acts on, no new infrastructure, works on SQLite (dev) and PostgreSQL (prod). |
+| Employees (HR) | `GET/POST /api/v1/admin/employees`, `GET/PATCH /api/v1/admin/employees/{id}`, `POST …/{id}/deactivate · activate · reset-password · revoke-sessions · contact/{approve,reject}` |
+| Departments (HR) | `GET/POST /api/v1/admin/departments`, `PATCH /api/v1/admin/departments/{id}` |
+| Profile (any user) | `GET /api/v1/profile`, `PUT /api/v1/profile/contact`, `POST /api/v1/profile/password` |
+| Documents | `POST /api/v1/requests/{id}/documents` (owner), `POST /api/v1/admin/requests/{id}/documents`, `POST /api/v1/admin/courses/{id}/documents`, `GET /api/v1/documents/{id}/download`, `GET /api/v1/admin/documents`, `DELETE /api/v1/admin/documents/{id}` |
+| Courses | `POST/GET /api/v1/admin/courses`, `GET/PUT /api/v1/admin/courses/{id}` (multipart), `GET …/{id}/responses`, `POST …/{id}/archive · restore`, `DELETE …/{id}` (soft); employee `GET /api/v1/courses?when=`, `PUT /api/v1/courses/{id}/decision` |
+| Activities | `POST/GET /api/v1/admin/activities`, `PUT …/{id}`, `DELETE …/{id}` (archive), `POST …/{id}/restore`; employee `GET /api/v1/activities?when=&q=` |
+| Dashboards/reports | `GET /api/v1/dashboard`, `GET /api/v1/admin/dashboard`, `GET /api/v1/admin/reports/requests[.csv]`, `GET /api/v1/admin/reports/courses` |
+| Settings | `GET/PUT /api/v1/admin/settings`, `GET /api/v1/calendar/today` |
+| Automation (HR) | `GET /api/v1/admin/automation/overview · jobs · deliveries`, `POST …/jobs/{id}/retry`, `POST …/run` |
 
-Already in place (✅):
+Changed: course and activity lists now return `{items, total, page, page_size}`;
+course create/update accept optional `end_date` and audiences; the old
+`/api/v1/user/dashboard` placeholder was replaced by `/api/v1/dashboard`.
 
-* `automation/events.py` — `emit(db, "request.created", ...)` inside the same
-  transaction as the change. Current events: `request.created`,
-  `request.status_changed`, `request.replied`, `request.assigned`.
-* Notification rules in `hr_requests/service.py` (acknowledgment to the
-  employee, alert to HR staff, assignment alert, decision/reply alert).
-* `notifications.dedupe_key` (unique) — the same reminder can never be
-  delivered twice, which makes job retries safe (idempotency).
-* `due_at` per request, configurable default deadlines per category via
-  `REQUEST_SLA_HOURS` (empty until the policy is confirmed).
+## 6. Automation ✅
 
-Planned (🟡):
+Database-backed job queue (`automation_jobs`, `automation_runs`) and a worker.
 
-```mermaid
-sequenceDiagram
-  participant API as Web app
-  participant DB as Database
-  participant W as Worker (1 process)
-  API->>DB: change + domain event + notifications (one transaction)
-  loop every 60 s
-    W->>DB: schedule due jobs (overdue scan, course reminders)
-    W->>DB: claim job (UPDATE ... WHERE status='queued' / SKIP LOCKED on PostgreSQL)
-    W->>DB: run handler, write notifications with dedupe_key
-    alt success
-      W->>DB: status=done, log execution
-    else failure
-      W->>DB: attempts+1, next_run_at = now + backoff, log error
-    end
-  end
-```
+| Property | How |
+|---|---|
+| Persistence | Jobs are rows; restarts lose nothing |
+| Multi-worker safety | Claim = conditional `UPDATE … WHERE status='queued'`; lock expiry recovers jobs of a dead worker |
+| Duplicate prevention | Unique `idempotency_key` per job; unique `dedupe_key` per notification |
+| Retries | Exponential backoff (1, 2, 4… min) up to `max_attempts`, each attempt logged |
+| Schedules | Periodic scans queued once per interval: overdue requests (5 min), course reminders (hourly), activity reminders (hourly), email/SMS dispatch (1 min) |
+| Configuration | Reminder days, overdue repeat interval and SLA targets in Settings |
+| Time zone | Africa/Cairo for "days before start" and working days |
+| Human control | Automation never approves/rejects; it only notifies |
 
-Tables: `automation_rules` (event/schedule, conditions, template, enabled —
-editable by HR), `automation_jobs` (kind, payload, run_at, status, attempts,
-last_error, locked_until, idempotency_key unique), `automation_runs`
-(history). Scheduling is evaluated in Africa/Cairo; stored times are UTC.
-Restart behaviour: jobs are rows, so nothing is lost; a job whose worker died
-is retried after `locked_until`. Multi-instance: claims use row locking, so
-running two workers is safe.
+Run it with `python -m backend.automation.worker` in production
+(`RUN_AUTOMATION_IN_PROCESS=false` on the web server). In development the API
+runs the same loop in a background thread.
 
-First jobs: `request.overdue` reminder to the assignee (or all HR if
-unassigned), daily HR digest, `course.deadline_approaching` reminder to
-non-responders, activity start reminder. Channels: in-app now; email /
-Teams / SMS as pluggable senders once Q-E1 is answered.
+Channels: in-app always; email (`off`/`log`/`smtp`) and SMS (`off`/`log`)
+copies only to HR-validated contacts. `log` records a **simulated** delivery
+and is never shown as delivered.
 
-## 7. Frontend proposal
+## 7. Frontend
 
-### Current state (✅ this change)
+### Built now ✅
+Arabic-first, right-to-left, responsive application with no build step:
+`app.html` shell, native ES modules (`js/core.js` components, `js/layout.js`
+navigation, one module per screen in `js/pages/`), every string in
+`js/i18n.js`, CSS logical properties so a left-to-right English version is a
+catalog + `dir` switch. Strict CSP (`script-src 'self'`), text inserted only
+via `textContent`.
 
-Kept vanilla HTML/CSS/JS (no build step) and added: role-based top
-navigation, notification bell with unread badge, employee dashboard figures,
-My Requests (filters, paging, detail, timeline, cancel), HR Request
-Management (search, filters, paging, assignment, priority, deadline,
-decisions, replies, internal notes, timeline), HR overview with live
-statistics, notifications page and audit log page. All text is inserted with
-`textContent` (XSS-safe) and the CSP forbids inline scripts.
+### React + TypeScript migration (recommendation, not approved)
 
-### Recommendation for the full redesign (🟡 needs your approval)
-
-**Migrate to React + TypeScript + Vite + Tailwind**, served as static files by
-the same FastAPI app (no separate server; same cookie + CSRF model).
-
-| | Stay vanilla | React + TS + Vite |
+| | Current (vanilla modules) | React + TypeScript + Vite |
 |---|---|---|
-| Effort now | none | ~1–2 weeks to port existing screens |
-| Reusable components (tables, dialogs, forms) | hand-rolled, copy-paste | natural |
-| Type safety against the API | none | generated types from OpenAPI |
-| Hiring / handover | any web dev | very common skill set |
-| Build tooling | none | Node needed at build time only |
+| Today | Works, tested, no tooling | 2–3 weeks to port ~20 screens, retest |
+| Type safety vs API | None (runtime errors) | Types generated from OpenAPI catch contract breaks at build time |
+| Reuse (tables, forms, dialogs) | Helper functions | Components with state, easier to keep consistent |
+| Testing | Playwright only | Component tests + Playwright |
+| Operations | Static files | Static files (Node needed only at build time) |
+| Hiring/handover | Any web developer | Very common skill set |
 
-The platform is heading to ~20 screens with shared tables, filters, dialogs
-and forms; at that size the vanilla approach becomes the main source of bugs.
-I recommend migrating **after** the remaining backend modules' APIs settle
-(account management, documents), screen by screen, keeping URLs unchanged.
+Recommendation: migrate once the open business modules (documents
+templates, investigations) are specified, screen by screen behind the same
+URLs and the same backend API, so nothing changes for users or the backend.
+Until then the current frontend is maintainable for this scope.
 
-Design direction: white/neutral surfaces, the existing navy `#0a2559` as
-primary and amber `#f5a623` only as an accent (both already used in the
-project — to be replaced by official brand values if provided), Inter or a
-self-hosted system font, 8-px spacing scale, status colours paired with text
-labels (never colour alone), WCAG AA contrast, a left sidebar on desktop
-collapsing to a menu on mobile.
+## 8. Security summary ✅
+Argon2 hashing · one-time passwords + forced change · password rules ·
+session revocation on deactivation, role change, reset and password change ·
+per-session CSRF token · origin check · strict CSP and security headers ·
+object-level authorization on requests, documents and courses (404 for
+others' items) · rate-limited login · upload type/content verification,
+random storage names, attachment-only downloads with sandbox CSP · CSV
+formula-injection protection · audit log for sign-ins, decisions, account,
+document, course, activity and settings changes · no secrets or personal data
+in logs (delivery log masks destinations and omits message bodies).
 
-### Sitemaps
+## 9. Investigations (proposal only 🟡)
+A separate module with its own permission (`investigations.view/manage`)
+granted to named investigators only — not to the general HR role — separate
+tables (`investigation_cases`, `case_parties`, `case_evidence`,
+`case_events`), evidence stored in a separate restricted directory, every
+read audited, and no employee visibility unless the procedure says so.
+Nothing is built until the procedure and access rules are confirmed.
 
-Employee: Dashboard · HR Services (Salary, HR Letters, Holidays, Insurance) ·
-My Requests ✅ · Courses · Activities & Programs · Notifications ✅ ·
-My Profile 🟡 · Settings/Password 🟡 · Logout
+## 10. Roadmap
 
-HR administrator: Overview ✅ · Request Management ✅ (filter by service) ·
-Employee Management 🟡 · Courses · Activities & Programs · Investigations 🟡 ·
-Documents 🟡 · Notifications ✅ · Workflow Automation 🟡 · Reports &
-Analytics 🟡 · Audit Log ✅ · Settings 🟡 · Logout
-
-## 8. Roadmap
-
-| # | Item | Status | Blocked by |
-|---|---|---|---|
-| 1 | Fix confirmed bugs | ✅ | — |
-| 2 | Request lifecycle | ✅ | Q-B (approvers), Q-D (deadlines) refine it |
-| 3 | Employee request tracking | ✅ | — |
-| 4 | HR request management | ✅ | Q-B1 (HR roles) for per-role permissions |
-| 5 | Automation worker, reminders, overdue alerts | 🟡 next | Q-D deadlines, Q-E channels |
-| 6 | Frontend redesign | 🟡 | your approval of §7 |
-| 7 | Account management, password reset, profiles | 🟡 | Q-A |
-| 8 | Courses (edit, deadlines, assignment, attendance) & activities (edit, search, paging) | 🟡 | Q-C |
-| 9 | Document issuance (PDF) | 🟡 | Q-F (templates, signatures) |
-| 10 | Investigations | 🟡 | Q-H (procedure, permissions) |
-| 11 | Reports & analytics | 🟡 | — |
-| 12 | Production hardening (Docker, Postgres, backups, logging) | 🟡 | Q-G (hosting) |
+| # | Item | Status |
+|---|---|---|
+| 1–3 | Request lifecycle, employee tracking, HR management | ✅ |
+| 4 | Employee and department management | ✅ (bulk import not built) |
+| 5 | Secure document attachments | ✅ (templates/PDF generation open) |
+| 6 | Courses and activities | ✅ (attendance open) |
+| 7 | Notifications and automation | ✅ (email/SMS provider open) |
+| 8 | Arabic RTL frontend | ✅ |
+| 9 | Dashboards and reports | ✅ |
+| 10 | Deployment preparation | 🟡 Dockerfile, managed PostgreSQL, backups and monitoring once a cloud provider is chosen |

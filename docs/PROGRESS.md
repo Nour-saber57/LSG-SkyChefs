@@ -2,37 +2,38 @@
 
 Last updated: 2026-11-28
 
-## Done in this iteration (implemented **and** tested)
+## Phase 2 (this iteration) — implemented and tested
 
-| Item | Verification |
+| Item | Tests |
 |---|---|
-| Missing `pillow` dependency; `alembic`, `tzdata` added | clean install starts |
-| Stable per-session CSRF token (multi-tab safe) | `test_csrf_token_is_stable_across_tabs`, `test_csrf_token_is_bound_to_session` |
-| Security headers (CSP, frame, referrer, HSTS when secure) | `test_security_headers`, E2E "no CSP violations" |
-| Login page redirects signed-in users; expired sessions on pages redirect to sign-in | `test_login_page_redirects_signed_in_users`, `test_browser_pages_redirect_instead_of_json_errors`, E2E |
-| `/ready` database check | `test_health_and_readiness` |
-| Course responses closed after the course ends | `test_courses.py` |
-| Alembic migrations (idempotent baseline + lifecycle), automatic SQLite backup | `test_migrations.py` (legacy schema upgrade, idempotency, restart persistence) |
-| Unified HR request lifecycle for all 5 services, legacy rows migrated | `test_requests.py` |
-| Employee My Requests (filters, paging, detail, timeline, cancel) | API tests + E2E |
-| HR Request Management (search, filters, paging, assign, priority, deadline, decisions, replies, internal notes, overdue) | API tests + E2E |
-| In-app notifications (bell, page, read state, dedupe) | `test_notifications_flow`, `test_notification_dedupe`, E2E |
-| Audit log (logins, failures, request actions, account creation) + HR page | `test_actions_are_audited`, `test_invalid_credentials_are_rejected_and_audited` |
-| HR overview with real statistics; employee dashboard figures | `test_stats_use_real_data`, E2E |
-| CI workflow (pytest + Playwright) | file added; **not yet run on GitHub** |
+| Configurable policies stored in the database + HR Settings page | `test_policies.py` |
+| Working-day calendar, Sunday–Thursday week, weekend submission block with Arabic explanation, public holidays | `test_policies.py`, E2E |
+| Deadlines in working days per service (provisional 3/3/2/5/5) | `test_deadline_uses_working_days`, `test_public_holidays_and_deadlines` |
+| Arabic backend messages and validation errors | `test_validation_messages_are_arabic` |
+| Departments (provisional list) and Employee Management | `test_accounts.py`, E2E |
+| One-time passwords, forced change at first sign-in, password rules (no digits-only/national-ID style) | `test_first_sign_in_forces_password_change`, E2E |
+| Deactivation, reset, session revocation, contact changes validated by HR | `test_accounts.py` |
+| Secure document attachments (requests and courses) | `test_documents.py`, E2E |
+| Courses: audiences, edit, optional end date, response deadline, soft remove, statistics, decline reasons, documents | `test_courses.py`, E2E |
+| Activities: departments, edit, search, upcoming/past, paging, restore | `test_activities.py` |
+| Automation: job queue, worker, retries, duplicate prevention, overdue/course/activity reminders, email/SMS adapters (simulated) | `test_automation.py` |
+| HR and employee dashboards, reports, CSV export | `test_reports.py`, E2E |
+| Arabic RTL frontend for every page in both navigation lists | E2E (13 checks incl. mobile) |
+| Migration 0003 (additive, in place) | upgrade/downgrade verified; legacy upgrade test |
 
-Test results at the time of writing: **48 passed** (`python -m pytest backend/tests`),
-**14/14 end-to-end checks passed** (`node e2e/request_flow.e2e.js`).
+Results at the time of writing: **94 passed** (`python -m pytest backend/tests`),
+**13/13 end-to-end checks passed** (`node e2e/request_flow.e2e.js`).
 
-## Not yet started / waiting
+## Phase 1 — done earlier
+Request lifecycle, My Requests, Request Management, notifications, audit
+log, Alembic, security fixes (see PHASE1_REPORT.md).
 
-See the roadmap in `ARCHITECTURE.md` §8 and open questions in `QUESTIONS.md`.
+## Waiting on company input
+See QUESTIONS.md. Nothing in this list is hard-coded.
 
 ## Known limitations
-
-* Only one HR role exists; every HR admin can act on every request (Q-B1).
-* No default processing deadlines until HR confirms them (Q-D1); HR can set a deadline per request.
-* Overdue reminders are not sent yet (needs the worker, roadmap item 5).
-* Tested on SQLite only; PostgreSQL compatibility is designed for but has not been run.
-* Original per-service tables remain in the database (read-only) for traceability.
-* The previously committed course image is still in Git history.
+* Tested on SQLite; PostgreSQL is supported by the code and migrations but has not been run against a real server.
+* Email delivery via SMTP is implemented but untested against a real mail server (no provider yet).
+* Bulk employee import (CSV/Excel) not built (optional).
+* Course attendance/completion, document templates, investigations: not built (requirements open).
+* The development frontend loads the Arabic font from Google Fonts; self-host it if external requests are not allowed.
