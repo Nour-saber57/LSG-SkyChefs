@@ -1,45 +1,62 @@
-import { card, el, emptyState, fill, formatDateTime, formatDay, get, icon, stat } from "../core.js";
+// Employee home: start a request, follow open ones, see what is coming up.
+
+import { alertBox, dateChip, el, emptyState, fill, formatDateTime, formatDay, get, icon, section, statusBadge } from "../core.js";
 import { t } from "../i18n.js";
 import { pageHeader } from "../layout.js";
 
-const QUICK = [
-  ["/hr-services/salary", "nav.salary", "briefcase"],
-  ["/hr-services/hr-letter", "nav.letters", "file"],
-  ["/hr-services/holidays", "nav.holidays", "calendar"],
-  ["/hr-services/insurance", "nav.insurance", "shield"],
-  ["/requests", "nav.myRequests", "inbox"],
-  ["/courses", "nav.courses", "book"],
+const SERVICES = [
+  ["/hr-services/salary", "salary", "briefcase"],
+  ["/hr-services/hr-letter", "hr_letter", "file"],
+  ["/hr-services/holidays", "holiday", "calendar"],
+  ["/hr-services/insurance", "insurance", "shield"],
 ];
 
 export async function render({ main }) {
-  const data = await get("/api/v1/dashboard");
+  const [data, open, today] = await Promise.all([
+    get("/api/v1/dashboard"),
+    get("/api/v1/requests?status=open&page_size=4"),
+    get("/api/v1/calendar/today"),
+  ]);
+  const firstName = data.name.split(" ")[0];
+  const reply = data.recent_responses.find((r) => r.kind !== "document_added");
+
+  const upcoming = [
+    ...data.upcoming_courses.map((c) => ({ ...c, kind: "course", href: `/courses?id=${c.id}` })),
+    ...data.upcoming_activities.map((a) => ({ ...a, kind: "activity", href: `/activities?id=${a.id}` })),
+  ].sort((a, b) => a.start_date.localeCompare(b.start_date)).slice(0, 4);
+
   fill(main,
-    pageHeader(t("home.welcome", { name: data.name }), [t("home.subtitle"), data.department].filter(Boolean).join(" · ")),
-    el("div", { class: "stat-grid" },
-      stat(t("home.open"), data.requests.open, null, "tone-warning"),
-      stat(t("home.completed"), data.requests.completed, null, "tone-success"),
-      stat(t("home.total"), data.requests.total),
-      stat(t("home.unread"), data.unread_notifications, null, "tone-info")),
-    card(t("home.quick"), el("div", { class: "quick-grid" }, QUICK.map(([href, label, name]) =>
-      el("a", { class: "quick-link", href }, icon(name), el("span", { text: t(label) }))))),
-    el("div", { class: "grid-2" },
-      card(t("home.responses"), data.recent_responses.length
-        ? el("ul", { class: "feed" }, data.recent_responses.map((item) => el("li", {},
-            el("a", { href: `/requests?id=${item.request_id}`, class: "strong", text: item.reference }),
-            el("span", { class: "muted", text: " · " + (item.kind === "status_changed" ? item.status_label
-              : item.kind === "document_added" ? t("home.documentAdded") : t("requests.event.reply")) }),
-            item.body && item.kind !== "document_added" ? el("p", { class: "clamp", text: item.body }) : null,
-            el("time", { class: "muted small", text: formatDateTime(item.created_at) }))))
-        : emptyState(t("home.noResponses"))),
+    pageHeader(t("home.welcome", { name: firstName }), data.requests.total
+      ? t("home.summary", { open: data.requests.open, completed: data.requests.completed }) : t("home.noneYet")),
+    today.requests_open ? null : alertBox(t("services.closed", { date: formatDay(today.next_working_day) }), "warning"),
+
+    el("h2", { class: "section-title", text: t("home.question") }),
+    el("div", { class: "tiles" }, SERVICES.map(([href, key, name]) => el("a", { class: "tile", href },
+      el("span", { class: "tile-icon" }, icon(name)),
+      el("strong", { text: t(`services.${key}.title`) }),
+      el("span", { text: t(`services.${key}.desc`) })))),
+
+    el("div", { class: "grid-main" },
       el("div", { class: "stack" },
-        card(t("home.upcomingCourses"), data.upcoming_courses.length
-          ? el("ul", { class: "feed" }, data.upcoming_courses.map((c) => el("li", {},
-              el("a", { href: `/courses?id=${c.id}`, class: "strong", text: c.title }),
-              el("p", { class: "muted small", text: `${formatDay(c.start_date)} · ${c.location}` }))))
-          : emptyState(t("home.noCourses"))),
-        card(t("home.upcomingActivities"), data.upcoming_activities.length
-          ? el("ul", { class: "feed" }, data.upcoming_activities.map((a) => el("li", {},
-              el("a", { href: `/activities?id=${a.id}`, class: "strong", text: a.title }),
-              el("p", { class: "muted small", text: `${formatDay(a.start_date)} · ${a.location}` }))))
-          : emptyState(t("home.noActivities"))))));
+        section(null,
+          el("h3", { class: "card-title" }, t("home.openRequests"), el("a", { href: "/requests", text: t("home.seeAll") })),
+          open.items.length
+            ? el("ul", { class: "rows" }, open.items.map((r) => el("li", {},
+                el("div", { class: "row-main" },
+                  el("a", { class: "row-title", href: `/requests?id=${r.id}`, text: r.subject }),
+                  el("span", { class: "row-sub" }, el("span", { class: "ltr", text: r.reference }), ` · ${formatDateTime(r.updated_at)}`)),
+                el("div", { class: "row-end" }, statusBadge(r.status)))))
+            : emptyState(t("home.noOpen"))),
+        reply ? section(t("home.latestReply"),
+          el("p", { class: "row-sub" }, el("a", { href: `/requests?id=${reply.request_id}`, class: "ltr", text: reply.reference }),
+            ` · ${formatDateTime(reply.created_at)}`),
+          reply.body ? el("p", { class: "quote message-body clamp", text: reply.body }) : el("p", { text: reply.status_label })) : null),
+      section(t("home.comingUp"),
+        upcoming.length
+          ? el("ul", { class: "rows" }, upcoming.map((item) => el("li", {},
+              dateChip(item.start_date),
+              el("div", { class: "row-main" },
+                el("a", { class: "row-title", href: item.href, text: item.title }),
+                el("span", { class: "row-sub", text: `${t(`home.${item.kind}`)} · ${item.location}` })))))
+          : emptyState(t("home.nothingSoon")))));
 }

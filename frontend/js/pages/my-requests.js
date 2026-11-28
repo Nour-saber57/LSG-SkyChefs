@@ -1,6 +1,6 @@
 import {
-  alertBox, card, confirmDialog, documentList, el, emptyState, errorState, field, filePicker, fill, formatDateTime,
-  formatDay, get, input, loading, onSubmit, pager, param, post, query, select, setParam, statusBadge, table, toast, uploadFiles,
+  alertBox, confirmDialog, documentList, drawer, el, emptyState, errorState, field, filePicker, fill, formatDateTime,
+  formatDay, get, input, loading, onSubmit, pager, param, post, query, section, segments, select, setParam, statusBadge, toast, uploadFiles,
 } from "../core.js";
 import { t } from "../i18n.js";
 import { pageHeader } from "../layout.js";
@@ -19,13 +19,18 @@ export function actorName(name) {
   return { you: t("common.you"), hr: t("common.hrTeam"), system: t("common.system") }[name] || name;
 }
 
-export function timeline(items) {
-  return el("ol", { class: "timeline" }, items.map((item) => el("li", { class: item.internal ? "internal" : "" },
-    el("div", { class: "timeline-head" },
-      el("strong", { text: timelineText(item) }),
-      item.internal ? el("span", { class: "badge badge-internal", text: t("documents.internal") }) : null),
-    el("p", { class: "muted small", text: `${actorName(item.actor_name)} · ${formatDateTime(item.created_at)}` }),
-    item.body && ["reply", "note", "status_changed"].includes(item.kind) ? el("p", { class: "message-body", text: item.body }) : null)));
+/** `employeeName` is given in the HR view, where actors are staff names. */
+export function timeline(items, { employeeName } = {}) {
+  return el("ol", { class: "timeline" }, items.map((item) => {
+    const fromHr = employeeName ? item.actor_name !== employeeName : item.actor_name === "hr";
+    const showBody = item.body && ["reply", "note", "status_changed"].includes(item.kind);
+    return el("li", { class: [item.internal ? "internal" : "", fromHr && item.kind !== "created" ? "from-hr" : ""].join(" ") },
+      el("div", { class: "timeline-head" },
+        el("span", { text: timelineText(item) }),
+        item.internal ? el("span", { class: "badge badge-internal", text: t("documents.internal") }) : null),
+      el("div", { class: "muted small", text: `${actorName(item.actor_name)} · ${formatDateTime(item.created_at)}` }),
+      showBody ? el("div", { class: "timeline-body message-body", text: item.body }) : null);
+  }));
 }
 
 export function detailsList(details) {
@@ -38,84 +43,79 @@ export function detailsList(details) {
 }
 
 export async function render({ main }) {
-  const view = param("view") === "history" ? "history" : "active";
-  const filters = el("form", { class: "filters" },
-    field(t("requests.service"), select([["", t("requests.allServices")], ...CATEGORIES.map((c) => [c, t(`category.${c}`)])], param("category") || "", { name: "category" })),
-    field(t("common.status"), select([["", t("requests.anyStatus")], ["open", t("requests.openOnly")], ...STATUSES.map((s) => [s, t(`status.${s}`)])], "", { name: "status" })),
-    field(t("requests.submittedFrom"), input({ type: "date", name: "submitted_from" })),
-    field(t("requests.submittedTo"), input({ type: "date", name: "submitted_to" })),
-    el("div", { class: "filter-actions" }, el("button", { type: "submit", class: "btn btn-primary", text: t("common.apply") })));
-  const results = el("div");
-  const detail = el("section", { class: "detail-panel", hidden: true, "aria-live": "polite", tabindex: "-1" });
-  const tabs = el("div", { class: "tabs", role: "tablist" },
-    ["active", "history"].map((v) => el("a", { href: `/requests${query({ view: v === "history" ? "history" : null })}`, role: "tab",
-      class: `tab${v === view ? " active" : ""}`, "aria-selected": String(v === view), text: t(v === "active" ? "requests.current" : "requests.history") })));
+  let view = param("view") === "history" ? "history" : "active";
+  const category = select([["", t("requests.allServices")], ...CATEGORIES.map((c) => [c, t(`category.${c}`)])], param("category") || "",
+    { "aria-label": t("requests.service") });
+  const status = select([["", t("requests.anyStatus")], ...STATUSES.map((s) => [s, t(`status.${s}`)])], "", { "aria-label": t("common.status") });
+  const from = input({ type: "date" });
+  const to = input({ type: "date" });
+  const more = el("div", { class: "more-filters", hidden: true },
+    el("div", { class: "form-row" }, field(t("common.status"), status), field(t("requests.submittedFrom"), from), field(t("requests.submittedTo"), to)));
+  const moreButton = el("button", { type: "button", class: "btn btn-ghost", "aria-expanded": "false", text: t("admin.moreFilters"),
+    onclick: () => { more.hidden = !more.hidden; moreButton.setAttribute("aria-expanded", String(!more.hidden)); } });
+  [category, status, from, to].forEach((c) => c.addEventListener("change", () => load(1)));
+  const list = el("div");
 
-  let page = 1;
-  async function load(p = page) {
-    page = p;
-    fill(results, loading());
-    const data = Object.fromEntries(new FormData(filters));
+  async function load(page = 1) {
+    fill(list, loading());
     try {
-      const listing = await get("/api/v1/requests" + query({ ...data, view, page, page_size: 15 }));
-      fill(results, listing.items.length
-        ? table([t("requests.reference"), t("requests.service"), t("requests.subject"), t("common.status"), t("requests.submitted")],
-          listing.items.map((r) => el("tr", {},
-            el("td", {}, el("button", { type: "button", class: "btn btn-link strong", text: r.reference, onclick: () => open(r.id) })),
-            el("td", { text: r.category_label }), el("td", { text: r.subject }),
-            el("td", {}, statusBadge(r.status)), el("td", { text: formatDateTime(r.created_at) }))))
+      const data = await get("/api/v1/requests" + query({ view, category: category.value, status: status.value,
+        submitted_from: from.value, submitted_to: to.value, page, page_size: 15 }));
+      fill(list, data.items.length
+        ? el("ul", { class: "rows" }, data.items.map((r) => el("li", {},
+            el("div", { class: "row-main" },
+              el("button", { type: "button", class: "btn-link row-title", text: r.subject, onclick: () => open(r.id) }),
+              el("span", { class: "row-sub" }, el("span", { class: "ltr", text: r.reference }), ` · ${r.category_label} · ${formatDateTime(r.created_at)}`)),
+            el("div", { class: "row-end" }, statusBadge(r.status)))))
         : emptyState(t("requests.none")),
-        pager(listing, load));
+        pager(data, load));
     } catch (error) {
-      fill(results, errorState(error, () => load()));
+      fill(list, errorState(error, () => load(page)));
     }
   }
 
   async function open(id) {
-    detail.hidden = false;
-    fill(detail, loading());
-    try {
+    const panel = drawer(() => setParam("id", null));
+    fill(panel.body, loading());
+    setParam("id", id);
+    const draw = async () => {
       const r = await get(`/api/v1/requests/${id}`);
-      setParam("id", id);
+      panel.setHead(r.subject, statusBadge(r.status), el("span", { class: "ltr", text: r.reference }), r.category_label, formatDateTime(r.created_at));
       const files = filePicker();
-      const uploadForm = el("form", { class: "inline-form" },
+      const uploadForm = el("form", { class: "form" },
         field(t("requests.attach"), files, { hint: t("common.fileHint") }),
         field(t("requests.attachDescription"), input({ name: "description", maxLength: 500 })),
-        el("button", { type: "submit", class: "btn btn-secondary", text: t("common.upload") }));
+        el("div", { class: "form-actions" }, el("button", { type: "submit", class: "btn btn-secondary btn-sm", text: t("common.upload") })));
       onSubmit(uploadForm, async (data) => {
         if (!files.files.length) return;
         const failures = await uploadFiles(`/api/v1/requests/${id}/documents`, [...files.files], { description: data.get("description") || "" });
         if (failures.length) throw new Error(failures.map((f) => `${f.name}: ${f.error}`).join(" "));
         toast(t("requests.uploaded"));
-        await open(id);
+        await draw();
       });
-      fill(detail,
-        el("div", { class: "detail-head" },
-          el("div", {}, el("h2", { text: `${r.reference} · ${r.category_label}` }),
-            el("p", {}, statusBadge(r.status), " ", el("span", { class: "muted", text: formatDateTime(r.created_at) }))),
-          el("button", { type: "button", class: "btn btn-secondary btn-sm", text: t("app.close"), onclick: () => { detail.hidden = true; setParam("id", null); } })),
-        el("h3", { text: r.subject }),
-        r.message ? el("p", { class: "message-body", text: r.message }) : null,
-        detailsList(r.details),
-        el("h3", { text: t("requests.documents") }), documentList(r.documents),
-        r.can_attach ? uploadForm : null,
-        el("h3", { text: t("requests.timeline") }), timeline(r.timeline),
-        r.can_cancel ? el("button", { type: "button", class: "btn btn-danger-outline", text: t("requests.cancel"), onclick: async () => {
+      fill(panel.body,
+        section(t("requests.message"), r.message ? el("p", { class: "message-body", text: r.message }) : null, detailsList(r.details)),
+        section(t("requests.timeline"), timeline(r.timeline)),
+        section(t("requests.documents"), documentList(r.documents),
+          r.can_attach ? el("details", { class: "more" }, el("summary", { text: t("requests.attach") }), uploadForm) : null),
+        r.can_cancel ? el("div", { class: "form-actions" }, el("button", { type: "button", class: "btn btn-danger-outline btn-sm", text: t("requests.cancel"), onclick: async () => {
           if (!(await confirmDialog({ title: t("requests.cancel"), message: t("requests.cancelConfirm"), confirmLabel: t("requests.cancel"), danger: true }))) return;
           try {
             await post(`/api/v1/requests/${id}/cancel`);
             toast(t("requests.cancelled"));
-            await Promise.all([open(id), load()]);
+            await Promise.all([draw(), load()]);
           } catch (error) { toast(error.message, "error"); }
-        } }) : null);
-      detail.focus();
-    } catch (error) {
-      fill(detail, alertBox(error.message, "error"));
-    }
+        } })) : null);
+    };
+    try { await draw(); } catch (error) { fill(panel.body, alertBox(error.message, "error")); }
   }
 
-  filters.addEventListener("submit", (e) => { e.preventDefault(); load(1); });
-  fill(main, pageHeader(t("nav.myRequests"), view === "history" ? null : null), tabs, card(null, filters, results), detail);
+  const views = segments([["active", t("requests.current")], ["history", t("requests.history")]], view, (v) => { view = v; setParam("view", v === "history" ? v : null); load(1); });
+  fill(main,
+    pageHeader(t("nav.myRequests"), null, el("a", { class: "btn btn-primary", href: "/hr-services", text: t("requests.new") })),
+    views,
+    el("div", { class: "toolbar" }, category, moreButton, more),
+    el("section", { class: "card" }, list));
   await load(1);
   if (param("id")) await open(Number(param("id")));
 }

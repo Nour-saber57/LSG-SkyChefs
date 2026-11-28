@@ -57,6 +57,8 @@ export function icon(name) {
     plane: "M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z",
     calendar: "M7 2v2H4a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3V2h-2v2H9V2zm-2 8h14v9H5z",
     shield: "M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z",
+    search: "M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z",
+    check: "M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z",
     paperclip: "M16.5 6.5 8.4 14.6a1.5 1.5 0 1 0 2.1 2.1l8.1-8.1a3.5 3.5 0 1 0-5-5L5.4 11.8a5.5 5.5 0 0 0 7.8 7.8l6.1-6.1-1.4-1.4-6.1 6.1a3.5 3.5 0 0 1-5-5l8.2-8.2a1.5 1.5 0 0 1 2.1 2.1l-8.1 8.1-.7-.7 8.1-8.1z",
   };
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -325,10 +327,10 @@ export function card(title, ...children) {
 }
 
 export function stat(labelText, value, hint, tone = "") {
-  return el("div", { class: `stat ${tone}` },
-    el("span", { class: "stat-value", text: value === null || value === undefined ? "—" : formatNumber(value) }),
-    el("span", { class: "stat-label", text: labelText }),
-    hint ? el("span", { class: "stat-hint", text: hint }) : null);
+  return el("div", { class: `kpi${tone === "tone-danger" && value ? " attention" : ""}` },
+    el("span", { class: "kpi-value", text: value === null || value === undefined ? "—" : formatNumber(value) }),
+    el("span", { class: "kpi-label", text: labelText }),
+    hint ? el("span", { class: "muted small", text: hint }) : null);
 }
 
 export function documentList(documents, { onRemove } = {}) {
@@ -361,4 +363,73 @@ export async function uploadFiles(path, files, extra = {}) {
     }
   }
   return failures;
+}
+
+// ---------------------------------------------------------------- Redesign components
+
+/** A quiet number tile. `attention` turns it red only when something needs action. */
+export function kpi(labelText, value, { href, attention = false, hint } = {}) {
+  const tag = href ? "a" : "div";
+  return el(tag, { class: `kpi${attention && value ? " attention" : ""}`, href },
+    el("span", { class: "kpi-value", text: value === null || value === undefined ? "—" : formatNumber(value) }),
+    el("span", { class: "kpi-label", text: labelText }),
+    hint ? el("span", { class: "muted small", text: hint }) : null);
+}
+
+export function searchBox(placeholder, value = "") {
+  const control = el("input", { type: "search", value, placeholder, "aria-label": placeholder, maxLength: 100 });
+  return { node: el("div", { class: "search" }, icon("search"), control), input: control };
+}
+
+/** Pill-shaped quick views (e.g. Open / Overdue / Mine). */
+export function segments(options, current, onChange) {
+  const node = el("div", { class: "segments", role: "tablist" });
+  const draw = (value) => fill(node, options.map(([key, labelText, count]) => el("button", {
+    type: "button", role: "tab", class: `segment${key === value ? " active" : ""}`, "aria-selected": String(key === value),
+    onclick: () => { draw(key); onChange(key); },
+  }, labelText, count !== undefined && count !== null ? el("span", { class: "count", text: formatNumber(count) }) : null)));
+  draw(current);
+  return node;
+}
+
+let openDrawer = null;
+
+/**
+ * Side panel for details, so the list behind it keeps its place.
+ * Returns { body, setHead(title, ...meta), close }.
+ */
+export function drawer(onClose) {
+  if (openDrawer) openDrawer.close();
+  const title = el("h2", { id: "drawer-title" });
+  const meta = el("div", { class: "meta-row" });
+  const body = el("div", { class: "drawer-body" });
+  const dialog = el("dialog", { class: "drawer", "aria-labelledby": "drawer-title" });
+  const close = () => { if (dialog.open) dialog.close(); };
+  fill(dialog,
+    el("div", { class: "drawer-head" }, el("div", {}, title, meta),
+      el("button", { type: "button", class: "btn-icon", "aria-label": t("app.close"), text: "×", onclick: close })),
+    body);
+  dialog.addEventListener("close", () => { dialog.remove(); openDrawer = null; if (onClose) onClose(); });
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) close(); }); // click on the backdrop
+  document.body.append(dialog);
+  dialog.showModal();
+  const handle = {
+    body,
+    close,
+    setHead(text, ...metaNodes) { title.textContent = text; fill(meta, metaNodes); },
+  };
+  openDrawer = handle;
+  return handle;
+}
+
+export function section(titleText, ...children) {
+  return el("section", { class: "card" }, titleText ? el("h3", { class: "card-title", text: titleText }) : null, children);
+}
+
+export function dateChip(isoDay) {
+  if (!isoDay) return null;
+  const date = new Date(`${isoDay}T12:00:00Z`);
+  return el("span", { class: "date-chip", "aria-hidden": "true" },
+    el("strong", { text: new Intl.DateTimeFormat(LOCALE, { day: "numeric", timeZone: "UTC" }).format(date) }),
+    el("small", { text: new Intl.DateTimeFormat(LOCALE, { month: "short", timeZone: "UTC" }).format(date) }));
 }

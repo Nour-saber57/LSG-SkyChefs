@@ -73,10 +73,10 @@ const api = (page, method, url, body) => page.evaluate(async ([method, url, body
     await step("Arabic right-to-left interface after sign-in by employee ID", async () => {
       assert.match(employee.url(), /\/dashboard$/);
       assert.strictEqual(await employee.getAttribute("html", "dir"), "rtl");
-      await employee.waitForSelector(".stat-grid .stat");
-      assert.match(await employee.locator("h1").innerText(), /مرحبًا، أحمد محمود/);
+      await employee.waitForSelector(".tiles .tile");
+      assert.match(await employee.locator("h1").innerText(), /مرحبًا، أحمد/);
       assert.match(admin.url(), /\/admin\/dashboard$/);
-      await admin.waitForSelector(".stat-grid .stat");
+      await admin.waitForSelector(".kpis .kpi");
       await shot(employee, "01-employee-home.png");
     });
 
@@ -124,39 +124,42 @@ const api = (page, method, url, body) => page.evaluate(async ([method, url, body
 
     await step("employee tracks the request with its document", async () => {
       await employee.click(".success-panel a.btn-primary");
-      await employee.waitForSelector(`.detail-panel h2:has-text("${reference}")`);
-      assert.ok((await employee.locator(".detail-panel .doc-list li").count()) === 1);
-      assert.match(await employee.locator(".detail-panel .badge").first().innerText(), /قيد الانتظار/);
+      await employee.waitForSelector(`dialog.drawer .meta-row:has-text("${reference}")`);
+      assert.ok((await employee.locator("dialog.drawer .doc-list li").count()) === 1);
+      assert.match(await employee.locator("dialog.drawer .meta-row .badge").first().innerText(), /قيد الانتظار/);
+      await shot(employee, "03b-employee-drawer.png", false);
     });
 
     await step("HR assigns, reviews, adds a private note and responds", async () => {
       await admin.goto(base + "/admin/requests?category=salary");
-      await admin.click(`button:has-text("${reference}")`);
-      await admin.waitForSelector("#hr-assignee");
+      await admin.waitForSelector(".segments .segment.active");
+      await shot(admin, "04a-hr-inbox.png", false);
+      await admin.click(`tr:has-text("${reference}") button.row-title`);
+      await admin.waitForSelector("dialog.drawer #hr-assignee");
       await admin.selectOption("#hr-assignee", { label: "هناء المسؤولة" });
-      await admin.waitForSelector(".detail-panel .alert-success");
-      await admin.click(".detail-panel button[data-action=under_review]");
-      await admin.waitForSelector(".detail-panel .badge.status-under_review");
+      await admin.waitForSelector("dialog.drawer .alert-success");
+      await admin.click("dialog.drawer button[data-action=under_review]");
+      await admin.waitForSelector("dialog.drawer .meta-row .badge.status-under_review");
+      await admin.click("dialog.drawer .segment:has-text('ملاحظة داخلية')");
       await admin.fill("#hr-message", "تذكرة الرواتب رقم 4411 (داخلي)");
-      await admin.check("#hr-internal");
-      await admin.click(".detail-panel button:has-text('إضافة الرسالة')");
-      await admin.waitForSelector(".timeline li.internal");
+      await admin.click("dialog.drawer button[data-action=note]");
+      await admin.waitForSelector("dialog.drawer .timeline li.internal");
       await admin.fill("#hr-message", "تم التأكد من ساعات العمل الإضافي وستُصرف مع راتب ديسمبر.");
-      await admin.click(".detail-panel button[data-action=responded]");
-      await admin.waitForSelector(".detail-panel .badge.status-responded");
-      const text = await admin.locator(".detail-panel").innerText();
+      await admin.click("dialog.drawer button[data-action=responded]");
+      await admin.waitForSelector("dialog.drawer .meta-row .badge.status-responded");
+      const text = await admin.locator("dialog.drawer").innerText();
       assert.ok(!/\[object|undefined|\bnull\b/.test(text));
       await shot(admin, "04-hr-request-detail.png");
     });
 
     await step("employee sees the response but not the private note", async () => {
       await employee.reload();
-      await employee.waitForSelector(".detail-panel .badge.status-responded");
-      const text = await employee.locator(".detail-panel").innerText();
+      await employee.waitForSelector("dialog.drawer .meta-row .badge.status-responded");
+      const text = await employee.locator("dialog.drawer").innerText();
       assert.ok(text.includes("ستُصرف مع راتب ديسمبر"));
       assert.ok(!text.includes("4411") && !text.includes("هناء"));
       assert.ok(!/\[object|undefined|\bnull\b/.test(text));
-      assert.ok(Number(await employee.locator(".bell-count").innerText()) >= 2);
+      assert.ok(Number(await employee.locator(".bell-button .count-badge").innerText()) >= 2);
       await shot(employee, "05-employee-request-detail.png");
     });
 
@@ -172,7 +175,7 @@ const api = (page, method, url, body) => page.evaluate(async ([method, url, body
       await dialog.locator("input[type=radio][value=selected]").check();
       await dialog.locator(".check-grid label.check:has-text('العمليات') input").check();
       await dialog.locator("button[type=submit]").click();
-      await admin.waitForSelector(".detail-panel .muted:has-text('2 مكلف')");
+      await admin.waitForSelector("dialog.drawer .legend:has-text('2 مكلف')");
       await employee.goto(base + "/courses");
       await employee.waitForSelector(".course-card");
       await employee.check("input[name=decision][value=excused]");
@@ -184,7 +187,7 @@ const api = (page, method, url, body) => page.evaluate(async ([method, url, body
       await other.waitForSelector(".empty");
       await other.context().close();
       await admin.reload();
-      await admin.waitForSelector(".detail-panel td:has-text('مناوبة في نفس اليوم')");
+      await admin.waitForSelector("dialog.drawer td:has-text('مناوبة في نفس اليوم')");
       await shot(admin, "06-hr-course.png");
     });
 
@@ -200,14 +203,15 @@ const api = (page, method, url, body) => page.evaluate(async ([method, url, body
       assert.strictEqual(blocked.status, 409);
       await shot(employee, "07-employee-closed-day.png");
       await employee.goto(base + "/requests");  // other pages keep working
-      await employee.waitForSelector(".table");
+      await employee.waitForSelector(".rows li");
     });
 
     await step("HR dashboard, reports, automation, audit and settings pages render real data", async () => {
       for (const [url, selector, name] of [
-        ["/admin/dashboard", ".stat-grid .stat", "08-hr-dashboard.png"],
+        ["/admin/dashboard", ".kpis .kpi", "08-hr-dashboard.png"],
+        ["/admin/employees", ".rows li", "08b-hr-employees.png"],
         ["/admin/reports", ".table", "09-hr-reports.png"],
-        ["/admin/automation", ".stat-grid .stat", "10-hr-automation.png"],
+        ["/admin/automation", ".stat-grid .kpi", "10-hr-automation.png"],
         ["/admin/audit-logs", ".table", null],
         ["/admin/settings", ".settings-form", "11-hr-settings.png"],
         ["/admin/departments", ".table", null],
@@ -236,7 +240,8 @@ const api = (page, method, url, body) => page.evaluate(async ([method, url, body
         assert.ok(overflow <= 0, `${url} scrolls horizontally by ${overflow}px`);
       }
       await page.goto(base + "/dashboard");
-      await page.waitForSelector(".stat");
+      await page.waitForSelector(".tile");
+      await page.screenshot({ path: path.join(shots, "12a-mobile-home.png"), fullPage: true });
       await page.click(".menu-toggle");
       await page.waitForSelector("body.nav-open");
       await page.waitForTimeout(400); // slide-in animation
