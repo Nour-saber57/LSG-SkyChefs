@@ -1,17 +1,15 @@
-import time
-from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy.orm import Session
 
-if __package__ == "hr_services":
-    from database import User
-    from hr_services.salary import HRMessage
-else:
+try:
     from ..database import User
-    from .salary import HRMessage
+    from ..hr_requests.schemas import RequestSubmitted, submitted
+except ImportError:  # started from inside backend/ (legacy layout)
+    from database import User
+    from hr_requests.schemas import RequestSubmitted, submitted
 
 
 class HRLetterRequestCreate(BaseModel):
@@ -23,41 +21,26 @@ class HRLetterRequestCreate(BaseModel):
     ]
 
 
-class HRLetterRequestSent(BaseModel):
-    id: int
-    service: str
-    created_at: datetime
-    confirmation: str
-
-
-def create_hr_letter_router(get_db, require_user, require_csrf) -> APIRouter:
-    router = APIRouter()
+def create_hr_letter_router(get_db, require_user, require_csrf, service) -> APIRouter:
+    router = APIRouter(tags=["HR services"])
 
     @router.post(
         "/api/v1/hr/services/hr-letter/requests",
-        response_model=HRLetterRequestSent,
+        response_model=RequestSubmitted,
         status_code=201,
         dependencies=[Depends(require_csrf)],
     )
     def create_hr_letter_request(
         payload: HRLetterRequestCreate,
+        http_request: Request,
         employee: User = Depends(require_user),
         db: Session = Depends(get_db),
     ):
-        entry = HRMessage(
-            employee_id=employee.id,
-            service="hr_letter",
-            message=payload.message,
-            created_at=int(time.time()),
+        # Letter types and templates are not modelled yet (pending the
+        # company's list of letters); the employee describes the letter.
+        entry = service.submit(
+            db, employee, "hr_letter", payload.message, http_request=http_request
         )
-        db.add(entry)
-        db.commit()
-
-        return HRLetterRequestSent(
-            id=entry.id,
-            service=entry.service,
-            created_at=datetime.fromtimestamp(entry.created_at, tz=timezone.utc),
-            confirmation="Your HR Letter request was sent to HR.",
-        )
+        return submitted(entry, "Your HR letter request was sent to HR.")
 
     return router

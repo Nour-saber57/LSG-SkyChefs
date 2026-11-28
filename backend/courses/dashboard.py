@@ -5,6 +5,7 @@ from PIL import Image, UnidentifiedImageError
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Query
@@ -84,6 +85,7 @@ class EmployeeCourse(BaseModel):
     image_url: str | None
     decision: str | None
     reason: str | None
+    responses_closed: bool = False
 
 
 class AdminCourseDecision(BaseModel):
@@ -139,10 +141,24 @@ def _course_response(course: Course, decision: CourseDecision | None = None):
     )
 
 
+def course_closed(course: Course, today) -> bool:
+    """Responses close once the course has ended (or started, if it has no end date).
+
+    A separate enrollment deadline is planned once the company confirms the rule.
+    """
+    last_day = course.end_date or course.start_date
+    try:
+        return datetime.strptime(last_day, "%Y-%m-%d").date() < today
+    except (TypeError, ValueError):
+        return False
+
+
 def create_courses_router(
-    get_db, require_user, require_admin, require_course_viewer, require_csrf
+    get_db, require_user, require_admin, require_course_viewer, require_csrf,
+    business_timezone: str = "Africa/Cairo",
 ) -> APIRouter:
     router = APIRouter()
+    tz = ZoneInfo(business_timezone)
 
     @router.post(
         "/api/v1/admin/courses",
@@ -219,8 +235,11 @@ def create_courses_router(
             select(CourseDecision).where(CourseDecision.employee_id == employee.id, CourseDecision.course_id.in_([c.id for c in courses]))
         ).all()
         decisions_by_course = {decision.course_id: decision for decision in decisions}
+        today = datetime.now(tz).date()
         return [
-            _course_response(course, decisions_by_course.get(course.id))
+            _course_response(course, decisions_by_course.get(course.id)).model_copy(
+                update={"responses_closed": course_closed(course, today)}
+            )
             for course in courses
         ]
 
@@ -257,6 +276,9 @@ def create_courses_router(
         course = db.get(Course, course_id)
         if not course:
             raise HTTPException(status_code=404, detail="Course not found.")
+        if course_closed(course, datetime.now(tz).date()):
+            db.rollback()
+            raise HTTPException(status_code=409, detail="This course has ended, so responses are closed.")
         decision = db.scalar(
             select(CourseDecision).where(
                 CourseDecision.course_id == course_id,

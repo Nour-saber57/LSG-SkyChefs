@@ -112,7 +112,8 @@ a {
 a:focus-visible,
 button:focus-visible,
 textarea:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   outline: 3px solid #f5a623;
   outline-offset: 3px;
 }
@@ -149,7 +150,7 @@ input:focus-visible {
 }
 
 main {
-  width: min(100% - 2rem, 56rem);
+  width: min(100% - 2rem, 72rem);
   margin: 2rem auto;
 }
 
@@ -199,6 +200,8 @@ textarea {
 }
 
 input[type="date"],
+input[type="datetime-local"],
+input[type="search"],
 input[type="text"],
 input[type="file"],
 select {
@@ -301,4 +304,329 @@ button.secondary {
     width: 100%;
     justify-content: space-between;
   }
+}
+
+/* ---------- Navigation and notifications ---------- */
+
+.main-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  max-width: 72rem;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 0 1.25rem 0.5rem;
+}
+
+.main-nav a {
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.4rem;
+  color: #dfe6f3;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.main-nav a:hover,
+.main-nav a[aria-current="page"] {
+  color: #fff;
+  background: rgb(255 255 255 / 12%);
+}
+
+.main-nav a[aria-current="page"] {
+  box-shadow: inset 0 -2px 0 #f5a623;
+}
+
+.bell {
+  position: relative;
+}
+
+.badge {
+  display: inline-block;
+  min-width: 1.4rem;
+  margin-left: 0.25rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  color: #fff;
+  background: #b3261e;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.bell-menu {
+  position: absolute;
+  z-index: 10;
+  right: 0;
+  width: min(24rem, 90vw);
+  margin-top: 0.5rem;
+  padding: 1rem;
+  border: 1px solid #dce3ed;
+  border-radius: 0.75rem;
+  color: #172536;
+  background: #fff;
+  box-shadow: 0 1rem 2rem rgb(10 37 89 / 18%);
+}
+
+.notification-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-list li {
+  padding: 0.6rem 0.75rem;
+  border-left: 3px solid transparent;
+  border-radius: 0.4rem;
+  background: #f6f8fb;
+}
+
+.notification-list li.unread {
+  border-left-color: #0a438c;
+  background: #eaf0f8;
+  font-weight: 600;
+}
+
+.notification-list p {
+  margin: 0.2rem 0 0;
+  font-weight: 400;
+}
+
+.small {
+  font-size: 0.85rem;
+}
+
+.link-button {
+  padding: 0;
+  color: #0a438c;
+  background: none;
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.link-button:hover {
+  background: none;
+}
+
+button.danger {
+  background: #9c2832;
+}
+
+button.danger:hover {
+  background: #7d1f27;
+}
+
+/* ---------- Tables, filters and detail views ---------- */
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0 1rem;
+  align-items: end;
+  margin-bottom: 0.5rem;
+}
+
+.filters .checkbox,
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0 1rem;
+}
+
+.checkbox label {
+  font-weight: 600;
+}
+
+.filter-actions {
+  margin-bottom: 1rem;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+
+.data-table th,
+.data-table td {
+  padding: 0.6rem 0.5rem;
+  border-bottom: 1px solid #e3e8ef;
+  text-align: left;
+  vertical-align: top;
+}
+
+.data-table th {
+  color: #526179;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.data-table tr.overdue td:first-child {
+  box-shadow: inset 3px 0 0 #b3261e;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.status,
+.tag,
+.priority {
+  display: inline-block;
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.status { color: #23364f; background: #e6ebf2; }
+.status-pending { color: #6b4a00; background: #fff1cf; }
+.status-under_review { color: #0a438c; background: #e1ecfb; }
+.status-responded,
+.status-approved { color: #155b35; background: #e1f3e8; }
+.status-resolved,
+.status-completed { color: #23364f; background: #e6ebf2; }
+.status-rejected { color: #8c1d18; background: #fcebea; }
+.status-cancelled { color: #526179; background: #f0f2f5; }
+
+.tag { margin-left: 0.4rem; color: #526179; background: #f0f2f5; }
+.tag-danger { color: #8c1d18; background: #fcebea; }
+
+.priority { text-transform: capitalize; color: #526179; background: #f0f2f5; }
+.priority-high { color: #6b4a00; background: #fff1cf; }
+.priority-urgent { color: #fff; background: #9c2832; }
+
+.detail {
+  margin-top: 1.5rem;
+  padding-top: 1.5rem;
+  border-top: 2px solid #dce3ed;
+}
+
+.details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.35rem 1rem;
+}
+
+.details dt { font-weight: 700; }
+.details dd { margin: 0; }
+
+.tracking {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 0 1rem;
+  margin: 1rem 0;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: #f6f8fb;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.timeline {
+  margin: 0.5rem 0;
+  padding: 0 0 0 1rem;
+  border-left: 2px solid #dce3ed;
+  list-style: none;
+}
+
+.timeline li {
+  margin-bottom: 1rem;
+}
+
+.timeline li.internal {
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: #fff8e6;
+}
+
+.timeline p {
+  margin: 0.15rem 0;
+}
+
+/* ---------- Dashboards ---------- */
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+
+.stat {
+  display: grid;
+  gap: 0.2rem;
+  padding: 1rem;
+  border: 1px solid #dce3ed;
+  border-radius: 0.75rem;
+}
+
+.stat-value {
+  color: #0a2559;
+  font-size: 1.75rem;
+  font-weight: 800;
+}
+
+.stat-label {
+  font-weight: 600;
+}
+
+.two-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1.5rem;
+}
+
+.trend {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 8rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid #aeb9ca;
+}
+
+.trend .bar {
+  flex: 1;
+  height: var(--h);
+  min-height: 1px;
+  border-radius: 2px 2px 0 0;
+  background: #0a438c;
+}
+
+@media (max-width: 520px) {
+  .main-nav {
+    padding: 0 1rem 0.5rem;
+  }
+}
+
+/* Quick-access cards on dashboards and the HR Services page */
+.quick-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 1rem;
+  margin: 1.5rem 0;
+}
+
+.quick-links .panel {
+  margin: 0;
+  padding: 1.25rem;
+}
+
+.quick-links .panel p {
+  margin-bottom: 0;
 }

@@ -1,19 +1,25 @@
-import time
-from datetime import datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
-from sqlalchemy import ForeignKey, Integer, String, Text, select
+from sqlalchemy import ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-if __package__ == "hr_services":
-    from database import Base, User
-else:
+try:
     from ..database import Base, User
+    from ..hr_requests.schemas import RequestSubmitted, submitted
+except ImportError:  # started from inside backend/ (legacy layout)
+    from database import Base, User
+    from hr_requests.schemas import RequestSubmitted, submitted
 
 
 class HRMessage(Base):
+    """Original salary / HR letter storage.
+
+    Read-only since the request lifecycle was introduced: existing rows were
+    copied into ``hr_requests`` by migration 0002 and are kept for reference.
+    """
+
     __tablename__ = "hr_messages"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -32,79 +38,24 @@ class SalaryMessageCreate(BaseModel):
     ]
 
 
-class SalaryMessageSent(BaseModel):
-    id: int
-    service: str
-    created_at: datetime
-    confirmation: str
-
-
-class HRInboxMessage(BaseModel):
-    id: int
-    employee_id: int
-    employee_name: str
-    service: str
-    message: str
-    created_at: datetime
-
-
-def create_salary_router(get_db, require_user, require_admin, require_csrf) -> APIRouter:
-    router = APIRouter()
+def create_salary_router(get_db, require_user, require_csrf, service) -> APIRouter:
+    router = APIRouter(tags=["HR services"])
 
     @router.post(
         "/api/v1/hr/services/salary/messages",
-        response_model=SalaryMessageSent,
+        response_model=RequestSubmitted,
         status_code=201,
         dependencies=[Depends(require_csrf)],
     )
     def send_salary_message(
         payload: SalaryMessageCreate,
+        http_request: Request,
         employee: User = Depends(require_user),
         db: Session = Depends(get_db),
     ):
-        entry = HRMessage(
-            employee_id=employee.id,
-            service="salary",
-            message=payload.message,
-            created_at=int(time.time()),
+        entry = service.submit(
+            db, employee, "salary", payload.message, http_request=http_request
         )
-        db.add(entry)
-        db.commit()
-
-        return SalaryMessageSent(
-            id=entry.id,
-            service=entry.service,
-            created_at=datetime.fromtimestamp(entry.created_at, tz=timezone.utc),
-            confirmation="Your salary inquiry was sent to HR.",
-        )
-
-    @router.get(
-        "/api/v1/admin/hr/messages",
-        response_model=list[HRInboxMessage],
-        dependencies=[Depends(require_admin)],
-    )
-    def get_hr_inbox(
-        db: Session = Depends(get_db),
-        limit: Annotated[int, Query(ge=1, le=100)] = 50,
-        before_id: Annotated[int | None, Query(gt=0)] = None,
-    ):
-        query = select(HRMessage, User.name).join(
-            User, User.id == HRMessage.employee_id
-        )
-        if before_id is not None:
-            query = query.where(HRMessage.id < before_id)
-
-        rows = db.execute(query.order_by(HRMessage.id.desc()).limit(limit))
-        return [
-            HRInboxMessage(
-                id=entry.id,
-                employee_id=entry.employee_id,
-                employee_name=employee_name,
-                service=entry.service,
-                message=entry.message,
-                created_at=datetime.fromtimestamp(entry.created_at, tz=timezone.utc),
-            )
-            for entry, employee_name in rows
-        ]
+        return submitted(entry, "Your salary inquiry was sent to HR.")
 
     return router

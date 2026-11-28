@@ -2,10 +2,12 @@ const byId = (id) => document.getElementById(id);
 const pages = {
   "/dashboard": {
     title: "Employee dashboard",
-    description: "Access your HR services.",
-    next: ["/hr-services", "HR Services", "Browse the services available to employees."],
-    nextSecondary: ["/courses", "Courses", "View available employee courses and respond."],
-    nextTertiary: ["/activities", "Activities", "View activities and programs shared with you."],
+    description: "Your HR services, requests and updates in one place.",
+    panel: "employee-dashboard-panel",
+    next: ["/hr-services", "HR Services", "Salary questions, HR letters, holidays and insurance."],
+    nextSecondary: ["/requests", "My Requests", "Follow the status of everything you sent to HR."],
+    nextTertiary: ["/courses", "Courses", "View available employee courses and respond."],
+    nextQuaternary: ["/activities", "Activities", "View activities and programs shared with you."],
   },
   "/hr-services": {
     title: "HR Services",
@@ -14,7 +16,7 @@ const pages = {
     next: ["/hr-services/salary", "Salary", "Send HR a question about your salary or payslip."],
     nextSecondary: ["/hr-services/hr-letter", "HR Letter", "Write and send an HR letter request."],
     nextTertiary: ["/hr-services/holidays", "Holiday request", "Choose your holiday dates and send HR your request."],
-    nextQuaternary: ["/hr-services/insurance", "Insurance request", "Submit a request for HR to review your insurance needs."],
+    nextQuaternary: ["/hr-services/insurance", "Insurance", "Insurance requests and changes to your coverage."],
   },
   "/hr-services/salary": {
     title: "Salary",
@@ -35,10 +37,16 @@ const pages = {
     panel: "holiday-panel",
   },
   "/hr-services/insurance": {
-    title: "Insurance request",
-    description: "Submit an insurance request to HR.",
+    title: "Insurance",
+    description: "Submit an insurance request or ask for a change to your coverage.",
     back: ["/hr-services", "HR Services"],
     panel: "insurance-panel",
+  },
+  "/requests": {
+    title: "My Requests",
+    description: "Every request you sent to HR, with its status and HR's replies.",
+    back: ["/dashboard", "Employee dashboard"],
+    panel: "my-requests-panel",
   },
   "/courses": {
     title: "Courses",
@@ -52,46 +60,84 @@ const pages = {
     back: ["/dashboard", "Employee dashboard"],
     panel: "activities-panel",
   },
+  "/notifications": {
+    title: "Notifications",
+    description: "Updates about your requests and HR announcements.",
+    back: ["/dashboard", "Employee dashboard"],
+    panel: "notifications-panel",
+  },
   "/admin/dashboard": {
-    title: "Admin dashboard",
-    description: "Review requests and inquiries submitted by employees.",
-    next: ["/admin/hr-inbox", "HR Inbox", "Open the latest messages sent to HR."],
-    nextSecondary: ["/admin/holiday-requests", "Holiday requests", "Review holiday requests submitted by employees."],
-    nextTertiary: ["/admin/insurance-requests", "Insurance requests", "Preview insurance requests submitted by employees."],
-    nextQuaternary: ["/admin/courses", "Courses", "Add courses and review employee responses."],
-    nextActivity: ["/admin/activities", "Activities", "Publish activities and programs for all or selected employees."],
+    title: "HR overview",
+    description: "Live figures from employee requests.",
+    panel: "admin-dashboard-panel",
+    next: ["/admin/requests", "Request Management", "Review, assign and answer employee requests."],
+    nextSecondary: ["/admin/courses", "Courses", "Add courses and review employee responses."],
+    nextTertiary: ["/admin/activities", "Activities", "Publish activities and programs for all or selected employees."],
+    nextQuaternary: ["/admin/audit-logs", "Audit log", "See who changed what, and when."],
   },
-  "/admin/hr-inbox": {
-    title: "HR Inbox",
-    description: "Employee messages, newest first.",
-    back: ["/admin/dashboard", "Admin dashboard"],
-    panel: "inbox-panel",
-  },
-  "/admin/holiday-requests": {
-    title: "Holiday requests",
-    description: "Employee holiday requests, newest first.",
-    back: ["/admin/dashboard", "Admin dashboard"],
-    panel: "holiday-requests-panel",
-  },
-  "/admin/insurance-requests": {
-    title: "Insurance requests",
-    description: "Employee insurance requests, newest first.",
-    back: ["/admin/dashboard", "Admin dashboard"],
-    panel: "insurance-requests-panel",
+  "/admin/requests": {
+    title: "Request Management",
+    description: "All employee requests in one inbox.",
+    back: ["/admin/dashboard", "HR overview"],
+    panel: "admin-requests-panel",
   },
   "/admin/courses": {
     title: "Manage courses",
     description: "Add courses and review which employees enrolled or excused themselves.",
-    back: ["/admin/dashboard", "Admin dashboard"],
+    back: ["/admin/dashboard", "HR overview"],
     panel: "admin-courses-panel",
   },
   "/admin/activities": {
     title: "Manage activities",
     description: "Publish activities and programs for all employees or selected people.",
-    back: ["/admin/dashboard", "Admin dashboard"],
+    back: ["/admin/dashboard", "HR overview"],
     panel: "admin-activities-panel",
   },
+  "/admin/audit-logs": {
+    title: "Audit log",
+    description: "Sign-ins and administrative actions, newest first.",
+    back: ["/admin/dashboard", "HR overview"],
+    panel: "audit-panel",
+  },
+  "/admin/notifications": {
+    title: "Notifications",
+    description: "New requests, assignments and updates.",
+    back: ["/admin/dashboard", "HR overview"],
+    panel: "notifications-panel",
+  },
 };
+
+const navigation = {
+  user: [
+    ["/dashboard", "Dashboard"],
+    ["/hr-services", "HR Services"],
+    ["/requests", "My Requests"],
+    ["/courses", "Courses"],
+    ["/activities", "Activities & Programs"],
+    ["/notifications", "Notifications"],
+  ],
+  admin: [
+    ["/admin/dashboard", "Overview"],
+    ["/admin/requests", "Request Management"],
+    ["/admin/courses", "Courses"],
+    ["/admin/activities", "Activities & Programs"],
+    ["/admin/audit-logs", "Audit Log"],
+    ["/admin/notifications", "Notifications"],
+  ],
+};
+
+function buildNavigation(account) {
+  const nav = byId("main-nav");
+  for (const [href, label] of navigation[account.role] || []) {
+    const link = document.createElement("a");
+    link.href = href;
+    link.textContent = label;
+    const active = location.pathname === href
+      || (href !== "/dashboard" && href !== "/admin/dashboard" && location.pathname.startsWith(href + "/"));
+    if (active) link.setAttribute("aria-current", "page");
+    nav.append(link);
+  }
+}
 
 const page = pages[location.pathname];
 const dateFormat = new Intl.DateTimeFormat("en-EG", {
@@ -108,7 +154,7 @@ function feedback(id, message, kind = "info") {
 async function request(path, options = {}) {
   const response = await fetch(path, { ...options, credentials: "same-origin", cache: "no-store" });
   if (response.status === 401) {
-    location.replace("/");
+    location.replace("/?expired=1");
     throw new Error("Your session ended. Please sign in again.");
   }
   if (!response.ok) {
@@ -116,34 +162,50 @@ async function request(path, options = {}) {
     const detail = Array.isArray(result.detail)
       ? result.detail.map((issue) => issue.msg).filter(Boolean).join(" ")
       : result.detail;
-    throw new Error(typeof detail === "string" && response.status < 500
-      ? detail : "Could not complete the request. Please try again.");
+    const error = new Error(typeof detail === "string" && response.status < 500
+      ? detail : "Something went wrong on our side. Please try again in a moment.");
+    error.status = response.status;
+    error.detail = typeof detail === "string" ? detail : "";
+    throw error;
   }
   return response.status === 204 ? null : response.json();
 }
 
-async function post(path, payload) {
-  const { csrf_token } = await request("/api/v1/auth/csrf");
-  const headers = { "X-CSRF-Token": csrf_token };
-  const options = { method: "POST", headers };
-  if (payload) {
-    headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(payload);
+// The CSRF token is stable for the whole session, so it is fetched once and
+// reused by every tab and parallel request.
+let cachedCsrfToken = null;
+async function csrfToken(refresh = false) {
+  if (!cachedCsrfToken || refresh) {
+    cachedCsrfToken = (await request("/api/v1/auth/csrf")).csrf_token;
   }
-  return request(path, options);
+  return cachedCsrfToken;
 }
 
-async function put(path, payload) {
-  const { csrf_token } = await request("/api/v1/auth/csrf");
-  return request(path, {
-    method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRF-Token": csrf_token,
-    },
-    body: JSON.stringify(payload),
-  });
+async function send(method, path, payload) {
+  const attempt = async (refresh) => {
+    const headers = { "X-CSRF-Token": await csrfToken(refresh) };
+    const options = { method, headers };
+    if (payload instanceof FormData) {
+      options.body = payload;
+    } else if (payload !== undefined) {
+      headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(payload);
+    }
+    return request(path, options);
+  };
+  try {
+    return await attempt(false);
+  } catch (error) {
+    // The server restarted or the session was renewed: fetch a new token once.
+    if (error.status === 403 && /CSRF/i.test(error.detail || "")) return attempt(true);
+    throw error;
+  }
 }
+
+const post = (path, payload) => send("POST", path, payload);
+const put = (path, payload) => send("PUT", path, payload);
+const patch = (path, payload) => send("PATCH", path, payload);
+const del = (path) => send("DELETE", path);
 
 function showPage() {
   document.title = page.title + " | LSG Sky Chefs";
@@ -196,6 +258,14 @@ logout.addEventListener("click", async () => {
   }
 });
 
+function showSubmitted(feedbackId, result) {
+  feedback(feedbackId, result.confirmation + " ", "success");
+  const link = document.createElement("a");
+  link.href = result.track_url;
+  link.textContent = "Track it in My Requests";
+  byId(feedbackId).append(link);
+}
+
 function bindRequestForm(formId, messageId, feedbackId, endpoint, emptyMessage) {
   const form = byId(formId);
   const send = form.querySelector("button");
@@ -215,7 +285,7 @@ function bindRequestForm(formId, messageId, feedbackId, endpoint, emptyMessage) 
     try {
       const result = await post(endpoint, { message });
       form.reset();
-      feedback(feedbackId, result.confirmation, "success");
+      showSubmitted(feedbackId, result);
     } catch (error) {
       feedback(feedbackId, error.message, "error");
     } finally {
@@ -268,7 +338,7 @@ holidayForm.addEventListener("submit", async (event) => {
       reason,
     });
     holidayForm.reset();
-    feedback("holiday-feedback", result.confirmation, "success");
+    showSubmitted("holiday-feedback", result);
   } catch (error) {
     feedback("holiday-feedback", error.message, "error");
   } finally {
@@ -276,104 +346,6 @@ holidayForm.addEventListener("submit", async (event) => {
     logout.disabled = false;
   }
 });
-
-const refresh = byId("refresh");
-const loadMore = byId("load-more");
-const pageSize = 50;
-let beforeId;
-
-function appendMessage(item) {
-  const entry = document.createElement("li");
-  const sender = document.createElement("h3");
-  sender.textContent = item.employee_name;
-  const details = document.createElement("p");
-  details.className = "muted";
-  const service = {
-    salary: "Salary",
-    hr_letter: "HR Letter",
-  }[item.service] || item.service;
-  details.textContent = [service, dateFormat.format(new Date(item.created_at)) + " Cairo"].join(" · ");
-  const body = document.createElement("p");
-  body.className = "message-body";
-  body.textContent = item.message;
-  entry.append(sender, details, body);
-  byId("messages").append(entry);
-}
-
-async function loadInbox(append = false) {
-  const query = new URLSearchParams({ limit: pageSize });
-  if (append) query.set("before_id", beforeId);
-  refresh.disabled = true;
-  loadMore.disabled = true;
-  feedback("inbox-feedback", "Loading messages…");
-
-  try {
-    const entries = await request("/api/v1/admin/hr/messages?" + query);
-    if (!append) byId("messages").replaceChildren();
-    entries.forEach(appendMessage);
-    beforeId = entries.at(-1)?.id;
-    loadMore.hidden = entries.length < pageSize;
-    const emptyText = append ? "No more messages." : "No messages yet.";
-    feedback("inbox-feedback", entries.length ? "" : emptyText);
-  } catch (error) {
-    feedback("inbox-feedback", error.message, "error");
-  } finally {
-    refresh.disabled = false;
-    loadMore.disabled = false;
-  }
-}
-
-refresh.addEventListener("click", () => loadInbox());
-loadMore.addEventListener("click", () => loadInbox(true));
-
-const refreshHolidays = byId("refresh-holidays");
-const loadMoreHolidays = byId("load-more-holidays");
-let beforeHolidayId;
-
-function appendHolidayRequest(item) {
-  const entry = document.createElement("li");
-  const sender = document.createElement("h3");
-  sender.textContent = item.employee_name;
-  const dates = document.createElement("p");
-  dates.className = "muted";
-  const start = new Date(item.start_date + "T00:00:00");
-  const end = new Date(item.end_date + "T00:00:00");
-  dates.textContent = `Holiday: ${new Intl.DateTimeFormat("en-EG", { dateStyle: "medium" }).format(start)} – ${new Intl.DateTimeFormat("en-EG", { dateStyle: "medium" }).format(end)}`;
-  const submitted = document.createElement("p");
-  submitted.className = "muted";
-  submitted.textContent = "Submitted " + dateFormat.format(new Date(item.created_at)) + " Cairo";
-  const reason = document.createElement("p");
-  reason.className = "message-body";
-  reason.textContent = item.reason;
-  entry.append(sender, dates, submitted, reason);
-  byId("holiday-requests").append(entry);
-}
-
-async function loadHolidayRequests(append = false) {
-  const query = new URLSearchParams({ limit: pageSize });
-  if (append) query.set("before_id", beforeHolidayId);
-  refreshHolidays.disabled = true;
-  loadMoreHolidays.disabled = true;
-  feedback("holiday-requests-feedback", "Loading holiday requests…");
-
-  try {
-    const entries = await request("/api/v1/admin/hr/holiday-requests?" + query);
-    if (!append) byId("holiday-requests").replaceChildren();
-    entries.forEach(appendHolidayRequest);
-    beforeHolidayId = entries.at(-1)?.id;
-    loadMoreHolidays.hidden = entries.length < pageSize;
-    const emptyText = append ? "No more holiday requests." : "No holiday requests yet.";
-    feedback("holiday-requests-feedback", entries.length ? "" : emptyText);
-  } catch (error) {
-    feedback("holiday-requests-feedback", error.message, "error");
-  } finally {
-    refreshHolidays.disabled = false;
-    loadMoreHolidays.disabled = false;
-  }
-}
-
-refreshHolidays.addEventListener("click", () => loadHolidayRequests());
-loadMoreHolidays.addEventListener("click", () => loadHolidayRequests(true));
 
 const insuranceForm = byId("insurance-form");
 insuranceForm.addEventListener("submit", async (event) => {
@@ -401,7 +373,7 @@ insuranceForm.addEventListener("submit", async (event) => {
       message,
     });
     insuranceForm.reset();
-    feedback("insurance-feedback", result.confirmation, "success");
+    showSubmitted("insurance-feedback", result);
   } catch (error) {
     feedback("insurance-feedback", error.message, "error");
   } finally {
@@ -413,13 +385,20 @@ insuranceForm.addEventListener("submit", async (event) => {
 const insuranceChangeForm = byId("insurance-change-form");
 insuranceChangeForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const message = byId("insurance-change-message").value.trim();
+  if (!message) {
+    feedback("insurance-change-feedback", "Describe the change you need.", "error");
+    byId("insurance-change-message").focus();
+    return;
+  }
   const submit = insuranceChangeForm.querySelector("button");
   submit.disabled = true;
   logout.disabled = true;
   feedback("insurance-change-feedback", "");
   try {
-    const result = await post("/api/v1/hr/services/insurance/changes");
-    feedback("insurance-change-feedback", result.confirmation, "success");
+    const result = await post("/api/v1/hr/services/insurance/changes", { message });
+    insuranceChangeForm.reset();
+    showSubmitted("insurance-change-feedback", result);
   } catch (error) {
     feedback("insurance-change-feedback", error.message, "error");
   } finally {
@@ -427,94 +406,6 @@ insuranceChangeForm.addEventListener("submit", async (event) => {
     logout.disabled = false;
   }
 });
-
-const refreshInsurance = byId("refresh-insurance");
-const loadMoreInsurance = byId("load-more-insurance");
-let beforeInsuranceId;
-
-function appendInsuranceRequest(item) {
-  const entry = document.createElement("li");
-  const sender = document.createElement("h3");
-  sender.textContent = item.employee_name;
-  const submitted = document.createElement("p");
-  submitted.className = "muted";
-  submitted.textContent = [
-    "Employee code: " + (item.employee_code || "Not recorded"),
-    "Submitted " + dateFormat.format(new Date(item.created_at)) + " Cairo",
-  ].join(" · ");
-  const body = document.createElement("p");
-  body.className = "message-body";
-  body.textContent = item.message || "No message was recorded.";
-  entry.append(sender, submitted, body);
-  byId("insurance-requests").append(entry);
-}
-
-async function loadInsuranceRequests(append = false) {
-  const query = new URLSearchParams({ limit: pageSize });
-  if (append) query.set("before_id", beforeInsuranceId);
-  refreshInsurance.disabled = true;
-  loadMoreInsurance.disabled = true;
-  feedback("insurance-requests-feedback", "Loading insurance requests…");
-
-  try {
-    const entries = await request("/api/v1/admin/hr/insurance-requests?" + query);
-    if (!append) byId("insurance-requests").replaceChildren();
-    entries.forEach(appendInsuranceRequest);
-    beforeInsuranceId = entries.at(-1)?.id;
-    loadMoreInsurance.hidden = entries.length < pageSize;
-    const emptyText = append ? "No more insurance requests." : "No insurance requests yet.";
-    feedback("insurance-requests-feedback", entries.length ? "" : emptyText);
-  } catch (error) {
-    feedback("insurance-requests-feedback", error.message, "error");
-  } finally {
-    refreshInsurance.disabled = false;
-    loadMoreInsurance.disabled = false;
-  }
-}
-
-refreshInsurance.addEventListener("click", () => loadInsuranceRequests());
-loadMoreInsurance.addEventListener("click", () => loadInsuranceRequests(true));
-
-const refreshInsuranceChanges = byId("refresh-insurance-changes");
-const loadMoreInsuranceChanges = byId("load-more-insurance-changes");
-let beforeInsuranceChangeId;
-
-function appendInsuranceChange(item) {
-  const entry = document.createElement("li");
-  const sender = document.createElement("h3");
-  sender.textContent = item.employee_name;
-  const submitted = document.createElement("p");
-  submitted.className = "muted";
-  submitted.textContent = "Insurance change · Submitted " + dateFormat.format(new Date(item.created_at)) + " Cairo";
-  entry.append(sender, submitted);
-  byId("insurance-changes").append(entry);
-}
-
-async function loadInsuranceChanges(append = false) {
-  const query = new URLSearchParams({ limit: pageSize });
-  if (append) query.set("before_id", beforeInsuranceChangeId);
-  refreshInsuranceChanges.disabled = true;
-  loadMoreInsuranceChanges.disabled = true;
-  feedback("insurance-changes-feedback", "Loading insurance changes…");
-
-  try {
-    const entries = await request("/api/v1/admin/hr/insurance-changes?" + query);
-    if (!append) byId("insurance-changes").replaceChildren();
-    entries.forEach(appendInsuranceChange);
-    beforeInsuranceChangeId = entries.at(-1)?.id;
-    loadMoreInsuranceChanges.hidden = entries.length < pageSize;
-    const emptyText = append ? "No more insurance changes." : "No insurance changes yet.";
-    feedback("insurance-changes-feedback", entries.length ? "" : emptyText);
-  } catch (error) {
-    feedback("insurance-changes-feedback", error.message, "error");
-  } finally {
-    refreshInsuranceChanges.disabled = false;
-    loadMoreInsuranceChanges.disabled = false;
-  }
-}
-
-refreshInsuranceChanges.addEventListener("click", () => loadInsuranceChanges());
-loadMoreInsuranceChanges.addEventListener("click", () => loadInsuranceChanges(true));
 
 function addCourseDetails(container, course) {
   if (course.image_url) {
@@ -549,6 +440,15 @@ function appendEmployeeCourse(course) {
     ? `Your current response: ${course.decision}${course.reason ? " — " + course.reason : ""}`
     : "You have not responded to this course.";
   card.append(current);
+
+  if (course.responses_closed) {
+    const closed = document.createElement("p");
+    closed.className = "muted";
+    closed.textContent = "This course has ended, so responses are closed.";
+    card.append(closed);
+    byId("courses-list").append(card);
+    return;
+  }
 
   const form = document.createElement("form");
   const decision = document.createElement("select");
@@ -727,11 +627,7 @@ function appendAdminCourse(course) {
     archiveButton.addEventListener("click", async () => {
       archiveButton.disabled = true;
       try {
-        const { csrf_token } = await request("/api/v1/auth/csrf");
-        await request(`/api/v1/admin/courses/${course.id}`, {
-          method: "DELETE",
-          headers: { "X-CSRF-Token": csrf_token },
-        });
+        await del(`/api/v1/admin/courses/${course.id}`);
         await loadAdminCourses();
       } catch (error) {
         feedbackForElement(responseFeedback, error.message, "error");
@@ -810,12 +706,7 @@ byId("course-form").addEventListener("submit", async (event) => {
   submit.disabled = true;
   feedback("course-form-feedback", "");
   try {
-    const { csrf_token } = await request("/api/v1/auth/csrf");
-    await request("/api/v1/admin/courses", {
-      method: "POST",
-      headers: { "X-CSRF-Token": csrf_token },
-      body: new FormData(form),
-    });
+    await post("/api/v1/admin/courses", new FormData(form));
     form.reset();
     feedback("course-form-feedback", "Course created.", "success");
     await loadAdminCourses();
@@ -860,11 +751,7 @@ function appendActivity(container, activity, admin = false) {
       archive.addEventListener("click", async () => {
         archive.disabled = true;
         try {
-          const { csrf_token } = await request("/api/v1/auth/csrf");
-          await request(`/api/v1/admin/activities/${activity.id}`, {
-            method: "DELETE",
-            headers: { "X-CSRF-Token": csrf_token },
-          });
+          await del(`/api/v1/admin/activities/${activity.id}`);
           await loadAdminActivities();
         } catch (error) {
           feedback("admin-activities-feedback", error.message, "error");
@@ -1007,25 +894,29 @@ byId("activity-form").addEventListener("submit", async (event) => {
   }
 });
 
+// Page-specific loaders. requests.js registers more entries.
+const pageLoaders = {
+  "courses-panel": () => loadCourses(),
+  "admin-courses-panel": () => loadAdminCourses(),
+  "activities-panel": () => loadActivities(),
+  "admin-activities-panel": () => Promise.all([loadActivityEmployees(), loadAdminActivities()]),
+};
+
+let currentAccount = null;
+
 async function start() {
   showPage();
   try {
-    const account = await request("/api/v1/me");
-    byId("account-name").textContent = account.name;
+    currentAccount = await request("/api/v1/me");
+    byId("account-name").textContent = currentAccount.name;
+    buildNavigation(currentAccount);
   } catch (error) {
     feedback("session-feedback", error.message, "error");
+    return;
   }
-  if (page.panel === "inbox-panel") await loadInbox();
-  if (page.panel === "holiday-requests-panel") await loadHolidayRequests();
-  if (page.panel === "insurance-requests-panel") {
-    await Promise.all([loadInsuranceRequests(), loadInsuranceChanges()]);
-  }
-  if (page.panel === "courses-panel") await loadCourses();
-  if (page.panel === "admin-courses-panel") await loadAdminCourses();
-  if (page.panel === "activities-panel") await loadActivities();
-  if (page.panel === "admin-activities-panel") {
-    await Promise.all([loadActivityEmployees(), loadAdminActivities()]);
-  }
+  if (typeof startNotifications === "function") startNotifications();
+  const loader = page.panel && pageLoaders[page.panel];
+  if (loader) await loader();
 }
 
-start();
+document.addEventListener("DOMContentLoaded", start);

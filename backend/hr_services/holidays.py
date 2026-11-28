@@ -1,19 +1,31 @@
-import time
-from datetime import date, datetime, timezone
+from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
 from sqlalchemy import Date, ForeignKey, Integer, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-if __package__ == "hr_services":
-    from database import Base, User
-else:
+try:
     from ..database import Base, User
+    from ..hr_requests import workflow
+    from ..hr_requests.models import HRRequest
+    from ..hr_requests.schemas import RequestSubmitted, submitted
+except ImportError:  # started from inside backend/ (legacy layout)
+    from database import Base, User
+    from hr_requests import workflow
+    from hr_requests.models import HRRequest
+    from hr_requests.schemas import RequestSubmitted, submitted
+
+MAX_HOLIDAY_DAYS = 366
+
+# A new holiday may not overlap one that is waiting for HR or already granted.
+BLOCKING_STATUSES = (workflow.PENDING, workflow.UNDER_REVIEW, workflow.APPROVED, workflow.COMPLETED)
 
 
 class HolidayRequest(Base):
+    """Original holiday storage, kept read-only after migration 0002."""
+
     __tablename__ = "holiday_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -38,87 +50,65 @@ class HolidayRequestCreate(BaseModel):
     def validate_date_range(self):
         if self.end_date < self.start_date:
             raise ValueError("The end date must be on or after the start date.")
+        if (self.end_date - self.start_date).days + 1 > MAX_HOLIDAY_DAYS:
+            raise ValueError("A holiday request cannot be longer than one year.")
         return self
 
 
-class HolidayRequestSent(BaseModel):
-    id: int
-    start_date: date
-    end_date: date
-    created_at: datetime
-    confirmation: str
+def find_overlap(db: Session, employee_id: int, start: date, end: date) -> HRRequest | None:
+    candidates = db.scalars(
+        select(HRRequest).where(
+            HRRequest.employee_id == employee_id,
+            HRRequest.category == "holiday",
+            HRRequest.status.in_(BLOCKING_STATUSES),
+        )
+    )
+    for entry in candidates:
+        try:
+            other_start = date.fromisoformat(entry.details["start_date"])
+            other_end = date.fromisoformat(entry.details["end_date"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if other_start <= end and start <= other_end:
+            return entry
+    return None
 
 
-class AdminHolidayRequest(BaseModel):
-    id: int
-    employee_id: int
-    employee_name: str
-    start_date: date
-    end_date: date
-    reason: str
-    created_at: datetime
-
-
-def create_holidays_router(get_db, require_user, require_admin, require_csrf) -> APIRouter:
-    router = APIRouter()
+def create_holidays_router(get_db, require_user, require_csrf, service) -> APIRouter:
+    router = APIRouter(tags=["HR services"])
 
     @router.post(
         "/api/v1/hr/services/holidays/requests",
-        response_model=HolidayRequestSent,
+        response_model=RequestSubmitted,
         status_code=201,
         dependencies=[Depends(require_csrf)],
     )
     def create_holiday_request(
         payload: HolidayRequestCreate,
+        http_request: Request,
         employee: User = Depends(require_user),
         db: Session = Depends(get_db),
     ):
-        entry = HolidayRequest(
-            employee_id=employee.id,
-            start_date=payload.start_date,
-            end_date=payload.end_date,
-            reason=payload.reason,
-            created_at=int(time.time()),
-        )
-        db.add(entry)
-        db.commit()
-
-        return HolidayRequestSent(
-            id=entry.id,
-            start_date=entry.start_date,
-            end_date=entry.end_date,
-            created_at=datetime.fromtimestamp(entry.created_at, tz=timezone.utc),
-            confirmation="Your holiday request was sent to HR.",
-        )
-
-    @router.get(
-        "/api/v1/admin/hr/holiday-requests",
-        response_model=list[AdminHolidayRequest],
-        dependencies=[Depends(require_admin)],
-    )
-    def get_holiday_requests(
-        db: Session = Depends(get_db),
-        limit: Annotated[int, Query(ge=1, le=100)] = 50,
-        before_id: Annotated[int | None, Query(gt=0)] = None,
-    ):
-        query = select(HolidayRequest, User.name).join(
-            User, User.id == HolidayRequest.employee_id
-        )
-        if before_id is not None:
-            query = query.where(HolidayRequest.id < before_id)
-
-        rows = db.execute(query.order_by(HolidayRequest.id.desc()).limit(limit))
-        return [
-            AdminHolidayRequest(
-                id=entry.id,
-                employee_id=entry.employee_id,
-                employee_name=employee_name,
-                start_date=entry.start_date,
-                end_date=entry.end_date,
-                reason=entry.reason,
-                created_at=datetime.fromtimestamp(entry.created_at, tz=timezone.utc),
+        overlap = find_overlap(db, employee.id, payload.start_date, payload.end_date)
+        if overlap:
+            raise HTTPException(
+                status_code=409,
+                detail=f"These dates overlap your holiday request {overlap.reference}.",
             )
-            for entry, employee_name in rows
-        ]
+        days = (payload.end_date - payload.start_date).days + 1
+        entry = service.submit(
+            db,
+            employee,
+            "holiday",
+            payload.reason,
+            details={
+                "start_date": payload.start_date.isoformat(),
+                "end_date": payload.end_date.isoformat(),
+                "calendar_days": days,
+            },
+            subject=f"Holiday {payload.start_date.isoformat()} to {payload.end_date.isoformat()} ({days} day{'s' if days != 1 else ''})",
+            http_request=http_request,
+        )
+        return submitted(entry, "Your holiday request was sent to HR.")
 
     return router
