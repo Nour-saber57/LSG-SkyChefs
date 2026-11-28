@@ -6,7 +6,7 @@
   var apiBase = window.location.port === "5173" ? "http://localhost:8000" : window.location.origin;
 
   if (new URLSearchParams(window.location.search).get("expired")) {
-    error.textContent = "Your session has ended. Please sign in again.";
+    error.textContent = "انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.";
   }
 
   form.addEventListener("submit", async function (event) {
@@ -16,7 +16,7 @@
     var button = form.querySelector("button");
 
     if (!identity || !password) {
-      error.textContent = "Enter your employee ID or work email and password.";
+      error.textContent = "يرجى إدخال رقم الموظف أو البريد الإلكتروني وكلمة المرور.";
       return;
     }
     error.textContent = "";
@@ -31,14 +31,14 @@
       });
       if (!response.ok) {
         error.textContent = response.status === 429
-          ? "Too many sign-in attempts. Please wait a few minutes and try again."
-          : "We couldn't sign you in. Check your employee ID or email and password.";
+          ? "محاولات تسجيل دخول كثيرة. يرجى الانتظار بضع دقائق ثم المحاولة مرة أخرى."
+          : "تعذر تسجيل الدخول. تحقق من رقم الموظف أو البريد الإلكتروني وكلمة المرور.";
         return;
       }
       var result = await response.json();
       window.location.assign(result.redirect_to);
     } catch (_) {
-      error.textContent = "We couldn't reach the server. Check your connection and try again.";
+      error.textContent = "تعذر الاتصال بالخادم. تحقق من الاتصال وحاول مرة أخرى.";
     } finally {
       button.disabled = false;
     }
