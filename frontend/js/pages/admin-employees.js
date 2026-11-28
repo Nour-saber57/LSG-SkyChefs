@@ -1,8 +1,8 @@
 // Employee directory and account management (HR only).
 
 import {
-  alertBox, card, confirmDialog, el, emptyState, errorState, field, fill, formatDateTime, get, input, loading, modal,
-  onSubmit, pager, param, patch, post, query, select, setParam, table, toast,
+  alertBox, confirmDialog, drawer, el, emptyState, errorState, field, fill, formatDateTime, get, input, loading, modal,
+  onSubmit, pager, param, patch, post, query, searchBox, section, select, setParam, toast,
 } from "../core.js";
 import { t } from "../i18n.js";
 import { pageHeader } from "../layout.js";
@@ -14,32 +14,35 @@ export async function render({ main, me }) {
     ...departments.filter((d) => d.active).map((d) => [d.id, d.name]),
   ];
 
-  const filters = el("form", { class: "filters" },
-    field(t("common.search"), input({ type: "search", name: "q", maxLength: 100 }), { wide: true }),
-    field(t("employees.department"), select([["", t("employees.allDepartments")], ["0", t("employees.noDepartment")], ...departments.map((d) => [d.id, d.name])], "", { name: "department_id" })),
-    field(t("employees.role"), select([["", t("common.all")], ["user", t("roles.user")], ["admin", t("roles.admin")]], "", { name: "role" })),
-    field(t("employees.status"), select([["", t("common.all")], ["active", t("employees.active")], ["inactive", t("employees.inactive")],
-      ["pending_contact", t("employees.pendingContact")], ["must_change_password", t("employees.mustChange")]], "", { name: "status" })),
-    el("div", { class: "filter-actions" }, el("button", { type: "submit", class: "btn btn-primary", text: t("common.apply") })));
+  const search = searchBox(t("employees.searchPlaceholder"));
+  const department = select([["", t("employees.allDepartments")], ["0", t("employees.noDepartment")], ...departments.map((d) => [d.id, d.name])], "",
+    { "aria-label": t("employees.department") });
+  const role = select([["", t("common.all")], ["user", t("roles.user")], ["admin", t("roles.admin")]], "", { "aria-label": t("employees.role") });
+  const status = select([["", t("common.all")], ["active", t("employees.active")], ["inactive", t("employees.inactive")],
+    ["pending_contact", t("employees.pendingContact")], ["must_change_password", t("employees.mustChange")]], "", { "aria-label": t("employees.status") });
+  const more = el("div", { class: "more-filters", hidden: true }, el("div", { class: "form-row" },
+    field(t("employees.role"), role), field(t("employees.status"), status)));
+  const moreButton = el("button", { type: "button", class: "btn btn-ghost", "aria-expanded": "false", text: t("admin.moreFilters"),
+    onclick: () => { more.hidden = !more.hidden; moreButton.setAttribute("aria-expanded", String(!more.hidden)); } });
   const results = el("div");
-  const detail = el("section", { class: "detail-panel", hidden: true, tabindex: "-1" });
   let page = 1;
 
   async function load(p = page) {
     page = p;
     fill(results, loading());
     try {
-      const data = await get("/api/v1/admin/employees" + query({ ...Object.fromEntries(new FormData(filters)), page, page_size: 25 }));
-      fill(results, data.items.length ? table(
-        [t("employees.number"), t("common.name"), t("employees.department"), t("employees.role"), t("employees.status"), t("employees.lastLogin")],
-        data.items.map((e) => el("tr", {},
-          el("td", {}, el("button", { type: "button", class: "btn btn-link strong", text: e.employee_number.toUpperCase(), onclick: () => open(e.id) })),
-          el("td", {}, e.name, e.job_title ? el("span", { class: "muted small block", text: e.job_title }) : null),
-          el("td", { text: e.department?.name || "—" }),
-          el("td", { text: t(`roles.${e.role}`) }),
-          el("td", {}, el("span", { class: `badge ${e.active ? "status-approved" : "status-cancelled"}`, text: t(e.active ? "employees.active" : "employees.inactive") }),
-            e.pending_email || e.pending_phone ? el("span", { class: "badge status-pending", text: t("employees.pendingContact") }) : null),
-          el("td", { text: e.last_login_at ? formatDateTime(e.last_login_at) : t("employees.never") }))))
+      const data = await get("/api/v1/admin/employees" + query({ q: search.input.value.trim(), department_id: department.value,
+        role: role.value, status: status.value, page, page_size: 25 }));
+      fill(results, data.items.length ? el("ul", { class: "rows" }, data.items.map((e) => el("li", {},
+        el("span", { class: "avatar", "aria-hidden": "true", text: e.name.charAt(0) }),
+        el("div", { class: "row-main" },
+          el("button", { type: "button", class: "btn-link row-title", text: e.name, onclick: () => open(e.id) }),
+          el("span", { class: "row-sub" }, el("span", { class: "ltr", text: e.employee_number.toUpperCase() }),
+            ` · ${[e.department?.name, e.job_title].filter(Boolean).join(" · ") || t("employees.noDepartment")}`)),
+        el("div", { class: "row-end" },
+          e.role === "admin" ? el("span", { class: "badge plain", text: t("roles.admin") }) : null,
+          e.pending_email || e.pending_phone ? el("span", { class: "badge status-pending", text: t("employees.pendingContact") }) : null,
+          e.active ? null : el("span", { class: "badge status-cancelled", text: t("employees.inactive") })))))
         : emptyState(), pager(data, load));
     } catch (error) {
       fill(results, errorState(error, () => load()));
@@ -107,59 +110,61 @@ export async function render({ main, me }) {
       toast(t("employees.created"));
       if (created.temporary_password) showTemporary(created.temporary_password);
       await load(1);
-      await open(created.employee.id);
     });
   }
 
   async function open(id) {
-    detail.hidden = false;
-    fill(detail, loading());
-    let e;
-    try { e = await get(`/api/v1/admin/employees/${id}`); } catch (error) { fill(detail, alertBox(error.message, "error")); return; }
+    const panel = drawer(() => setParam("id", null));
+    fill(panel.body, loading());
     setParam("id", id);
-    const form = employeeForm(e);
-    onSubmit(form, async (data) => {
-      await patch(`/api/v1/admin/employees/${id}`, payload(data, false));
-      toast(t("common.saved"));
-      await Promise.all([load(), open(id)]);
-    });
-    const action = (labelKey, path, confirmKey, danger = false, after = null) => el("button", {
-      type: "button", class: `btn ${danger ? "btn-danger-outline" : "btn-secondary"}`, text: t(labelKey), onclick: async () => {
-        if (confirmKey && !(await confirmDialog({ title: t(labelKey), message: t(confirmKey, { name: e.name }), confirmLabel: t(labelKey), danger }))) return;
-        try {
-          const result = await post(path, path.endsWith("reset-password") ? { mode: "generate" } : undefined);
-          toast(t("common.saved"));
-          if (after) after(result);
-          await Promise.all([load(), open(id)]);
-        } catch (error) { toast(error.message, "error"); }
-      } });
-    const pending = e.pending_email || e.pending_phone ? card(t("employees.proposed"),
-      el("dl", { class: "details" },
-        e.pending_email ? [el("dt", { text: t("employees.email") }), el("dd", { dir: "ltr", text: e.pending_email })] : null,
-        e.pending_phone ? [el("dt", { text: t("employees.phone") }), el("dd", { dir: "ltr", text: e.pending_phone })] : null),
-      el("div", { class: "form-actions" },
-        action("employees.approve", `/api/v1/admin/employees/${id}/contact/approve`),
-        action("employees.reject", `/api/v1/admin/employees/${id}/contact/reject`, null, true))) : null;
-    fill(detail,
-      el("div", { class: "detail-head" },
-        el("div", {}, el("h2", { text: `${e.name} · ${e.employee_number.toUpperCase()}` }),
-          el("p", { class: "muted", text: [t(`roles.${e.role}`), t(e.active ? "employees.active" : "employees.inactive"),
-            `${t("employees.sessions")}: ${e.active_sessions}`, e.must_change_password ? t("employees.mustChange") : null].filter(Boolean).join(" · ") })),
-        el("button", { type: "button", class: "btn btn-secondary btn-sm", text: t("app.close"), onclick: () => { detail.hidden = true; setParam("id", null); } })),
-      pending,
-      card(t("employees.profile"), form),
-      el("div", { class: "form-actions wrap" },
-        action("employees.resetPassword", `/api/v1/admin/employees/${id}/reset-password`, "employees.confirmReset", false, (r) => showTemporary(r.temporary_password)),
-        action("employees.revoke", `/api/v1/admin/employees/${id}/revoke-sessions`, "employees.confirmRevoke"),
-        e.id === me.id ? null : e.active
-          ? action("employees.deactivate", `/api/v1/admin/employees/${id}/deactivate`, "employees.confirmDeactivate", true)
-          : action("employees.activate", `/api/v1/admin/employees/${id}/activate`)));
-    detail.focus();
+    const draw = async () => {
+      const e = await get(`/api/v1/admin/employees/${id}`);
+      panel.setHead(e.name, el("span", { class: "ltr", text: e.employee_number.toUpperCase() }), t(`roles.${e.role}`),
+        el("span", { class: `badge ${e.active ? "status-approved" : "status-cancelled"}`, text: t(e.active ? "employees.active" : "employees.inactive") }));
+      const form = employeeForm(e);
+      onSubmit(form, async (data) => {
+        await patch(`/api/v1/admin/employees/${id}`, payload(data, false));
+        toast(t("common.saved"));
+        await Promise.all([load(), draw()]);
+      });
+      const action = (labelKey, path, confirmKey, danger = false, after = null) => el("button", {
+        type: "button", class: `btn btn-sm ${danger ? "btn-danger-outline" : "btn-secondary"}`, text: t(labelKey), onclick: async () => {
+          if (confirmKey && !(await confirmDialog({ title: t(labelKey), message: t(confirmKey, { name: e.name }), confirmLabel: t(labelKey), danger }))) return;
+          try {
+            const result = await post(path, path.endsWith("reset-password") ? { mode: "generate" } : undefined);
+            toast(t("common.saved"));
+            if (after) after(result);
+            await Promise.all([load(), draw()]);
+          } catch (error) { toast(error.message, "error"); }
+        } });
+      fill(panel.body,
+        e.pending_email || e.pending_phone ? section(t("employees.proposed"),
+          el("dl", { class: "details" },
+            e.pending_email ? [el("dt", { text: t("employees.email") }), el("dd", { class: "ltr", text: e.pending_email })] : null,
+            e.pending_phone ? [el("dt", { text: t("employees.phone") }), el("dd", { class: "ltr", text: e.pending_phone })] : null),
+          el("div", { class: "form-actions" },
+            action("employees.approve", `/api/v1/admin/employees/${id}/contact/approve`),
+            action("employees.reject", `/api/v1/admin/employees/${id}/contact/reject`, null, true))) : null,
+        section(t("employees.profile"), form),
+        section(t("employees.security"),
+          el("p", { class: "muted small", text: [`${t("employees.lastLogin")}: ${e.last_login_at ? formatDateTime(e.last_login_at) : t("employees.never")}`,
+            `${t("employees.sessions")}: ${e.active_sessions}`, e.must_change_password ? t("employees.mustChange") : null].filter(Boolean).join(" · ") }),
+          el("div", { class: "form-actions" },
+            action("employees.resetPassword", `/api/v1/admin/employees/${id}/reset-password`, "employees.confirmReset", false, (r) => showTemporary(r.temporary_password)),
+            action("employees.revoke", `/api/v1/admin/employees/${id}/revoke-sessions`, "employees.confirmRevoke"),
+            e.id === me.id ? null : e.active
+              ? action("employees.deactivate", `/api/v1/admin/employees/${id}/deactivate`, "employees.confirmDeactivate", true)
+              : action("employees.activate", `/api/v1/admin/employees/${id}/activate`))));
+    };
+    try { await draw(); } catch (error) { fill(panel.body, alertBox(error.message, "error")); }
   }
 
-  filters.addEventListener("submit", (ev) => { ev.preventDefault(); load(1); });
+  let typing;
+  search.input.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => load(1), 350); });
+  [department, role, status].forEach((c) => c.addEventListener("change", () => load(1)));
   fill(main, pageHeader(t("employees.title"), null, el("button", { type: "button", class: "btn btn-primary", text: t("employees.add"), onclick: openCreate })),
-    card(null, filters, results), detail);
+    el("div", { class: "toolbar" }, search.node, department, moreButton, more),
+    el("section", { class: "card" }, results));
   await load(1);
   if (param("id")) await open(Number(param("id")));
 }

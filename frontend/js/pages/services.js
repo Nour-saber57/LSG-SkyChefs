@@ -26,15 +26,15 @@ export async function render({ main }) {
 
   if (path === "/hr-services") {
     fill(main, pageHeader(t("nav.services"), t("services.intro")), closedNotice,
-      el("div", { class: "service-grid" }, HUB.map(([href, key, name]) => el("a", { class: "service-card", href },
-        el("span", { class: "service-icon" }, icon(name)),
+      el("div", { class: "tiles" }, HUB.map(([href, key, name]) => el("a", { class: "tile", href },
+        el("span", { class: "tile-icon" }, icon(name)),
         el("strong", { text: t(`services.${key}.title`) }),
         el("span", { class: "muted", text: t(`services.${key}.desc`) })))));
     return;
   }
   if (path === "/hr-services/insurance") {
     fill(main, pageHeader(t("nav.insurance"), t("services.insuranceHub")), closedNotice,
-      el("div", { class: "grid-2" },
+        el("div", { class: "grid-2" },
         serviceForm("insurance", "/api/v1/hr/services/insurance/requests", today.requests_open),
         serviceForm("insurance_change", "/api/v1/hr/services/insurance/changes", today.requests_open)));
     return;
@@ -75,11 +75,13 @@ function serviceForm(key, endpoint, open) {
       { required: true }));
   }
   const files = filePicker();
-  controls.push(field(t("services.attachments"), files, { hint: `${t("services.attachmentsHint")} ${t("common.fileHint")}` }));
+  controls.push(el("details", { class: "more" }, el("summary", { text: `${t("services.attachments")} ${t("common.optional")}` }),
+    field(t("services.attachments"), files, { hint: t("common.fileHint") })));
   const submit = el("button", { type: "submit", class: "btn btn-primary", disabled: !open, text: t("common.submit") });
   fill(form, controls, el("div", { class: "form-actions" }, submit));
 
   const container = card(key.startsWith("insurance") ? t(`services.${key}.title`) : null, form);
+  if (!key.startsWith("insurance")) container.classList.add("form-card");
   onSubmit(form, async (data, message) => {
     const payload = key === "holiday"
       ? { start_date: data.get("start_date"), end_date: data.get("end_date"), reason: data.get("reason").trim() }
@@ -93,6 +95,7 @@ function serviceForm(key, endpoint, open) {
 
 function success(result, failures, again) {
   return el("div", { class: "success-panel", role: "status" },
+    el("div", { class: "success-icon", "aria-hidden": "true", text: "✓" }),
     el("h2", { text: t("services.submitted") }),
     el("p", {}, t("services.reference"), " ", el("strong", { class: "reference", text: result.reference })),
     el("p", { class: "muted", text: result.confirmation }),

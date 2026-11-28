@@ -15,6 +15,7 @@ const catalogs = {
       employees: "إدارة الموظفين", departments: "إدارة الأقسام", documents: "إدارة المستندات",
       automation: "أتمتة سير العمل", reports: "التقارير والإحصائيات", audit: "سجل العمليات", settings: "الإعدادات",
       changePassword: "تغيير كلمة المرور",
+      groups: { learning: "التدريب والأنشطة", account: "حسابي", people: "الموظفون", records: "السجلات والتقارير", system: "النظام" },
     },
     common: {
       loading: "جارٍ التحميل…", save: "حفظ", saving: "جارٍ الحفظ…", cancel: "إلغاء", confirm: "تأكيد", edit: "تعديل",
@@ -44,6 +45,10 @@ const catalogs = {
       quick: "الوصول السريع", responses: "أحدث ردود الموارد البشرية", noResponses: "لا توجد ردود بعد.",
       upcomingCourses: "الدورات القادمة", noCourses: "لا توجد دورات قادمة.", upcomingActivities: "الأنشطة القادمة",
       noActivities: "لا توجد أنشطة قادمة.", documentAdded: "تم إرفاق مستند",
+      noneYet: "لم تقدّم أي طلبات بعد. اختر الخدمة التي تحتاجها أدناه.", question: "ماذا تحتاج اليوم؟", summary: "لديك {open} طلب قيد المعالجة و{completed} طلب مكتمل.",
+      openRequests: "طلباتك الجارية", noOpen: "لا توجد طلبات قيد المعالجة حاليًا. عند تقديم طلب جديد ستتابعه من هنا.",
+      latestReply: "آخر رد من الموارد البشرية", comingUp: "قادم قريبًا", nothingSoon: "لا توجد دورات أو أنشطة قادمة.",
+      course: "دورة تدريبية", activity: "نشاط", unreadLine: "لديك {count} إشعار غير مقروء.", seeAll: "عرض الكل",
     },
     services: {
       intro: "اختر الخدمة المطلوبة. ستحصل على رقم مرجعي لمتابعة طلبك.",
@@ -59,7 +64,7 @@ const catalogs = {
       uploadFailed: "تم إرسال الطلب، لكن تعذر رفع الملف «{name}»: {error}",
     },
     requests: {
-      current: "الطلبات الحالية", history: "سجل الطلبات", historyHint: "الطلبات المغلقة منذ أكثر من {days} يومًا.",
+      new: "طلب جديد", current: "الطلبات الحالية", history: "سجل الطلبات", historyHint: "الطلبات المغلقة منذ أكثر من {days} يومًا.",
       reference: "الرقم المرجعي", service: "الخدمة", subject: "الموضوع", submitted: "تاريخ التقديم", updated: "آخر تحديث",
       allServices: "كل الخدمات", anyStatus: "أي حالة", openOnly: "المفتوحة فقط", submittedFrom: "من تاريخ", submittedTo: "إلى تاريخ",
       none: "لا توجد طلبات مطابقة.", timeline: "سجل الطلب", documents: "المستندات", noDocuments: "لا توجد مستندات.",
@@ -86,6 +91,13 @@ const catalogs = {
       confirmDecision: "هل تريد «{action}» للطلب {reference}؟ سيتم إشعار الموظف.", done: "تم تنفيذ الإجراء.",
       imported: "طلب منقول من النسخة السابقة من النظام.", noMessage: "لم يُكتب نص للطلب.", attachHr: "إرفاق مستند",
       internalDoc: "مستند داخلي (لا يظهر للموظف)", activeView: "الحالية", historyView: "السجل", allView: "الكل",
+      views: { open: "المفتوحة", pending: "الجديدة", overdue: "المتأخرة", unassigned: "غير المسندة", mine: "المسندة إليّ", all: "الكل" },
+      moreFilters: "فلاتر إضافية", replyMode: "رد على الموظف", noteMode: "ملاحظة داخلية",
+      replyPlaceholder: "اكتب ردك للموظف…", notePlaceholder: "ملاحظة يراها فريق الموارد البشرية فقط…",
+      sendReply: "إرسال الرسالة فقط", saveNote: "حفظ الملاحظة", nextStep: "الإجراء التالي",
+      closedInfo: "هذا الطلب مغلق. يمكنك إضافة ملاحظة داخلية.", followUp: "المتابعة", attachFile: "إرفاق مستند",
+      decisionHint: "اكتب رسالة ثم اختر الإجراء. الرد والرفض يتطلبان رسالة للموظف.", requestText: "نص الطلب",
+      noteSaved: "تم حفظ الملاحظة.", replySent: "تم إرسال الرسالة.", selectHint: "اختر طلبًا لعرض تفاصيله.",
     },
     dashboard: {
       title: "لوحة متابعة الموارد البشرية", employees: "إجمالي الموظفين", activeEmployees: "الموظفون النشطون",
@@ -96,6 +108,9 @@ const catalogs = {
       courses: "المشاركة في الدورات القادمة", assigned: "المكلفون", accepted: "وافقوا", declined: "اعتذروا",
       noResponse: "لم يردوا", recent: "آخر العمليات الإدارية", noCourses: "لا توجد دورات قادمة.",
       avgHint: "للطلبات المغلقة المقدمة عبر المنصة", overdueHint: "تجاوزت الموعد المستهدف",
+      subtitle: "ما يحتاج إلى متابعة اليوم.", attention: "يحتاج إلى انتباهك", queue: "الطلبات المفتوحة حسب أقرب موعد",
+      allClear: "لا توجد طلبات مفتوحة حاليًا.", moreStats: "المزيد من الإحصاءات", openInbox: "فتح صندوق الطلبات",
+      coursesSoon: "الدورات القادمة", noDue: "بدون موعد",
     },
     employees: {
       title: "الموظفون", add: "إضافة موظف", number: "رقم الموظف", email: "البريد الإلكتروني", phone: "رقم الهاتف",
@@ -110,6 +125,7 @@ const catalogs = {
       confirmReset: "إنشاء كلمة مرور مؤقتة جديدة لـ {name}؟ سيتم تسجيل خروجه من جميع الأجهزة.",
       confirmRevoke: "تسجيل خروج {name} من جميع الأجهزة؟", proposed: "بيانات مقترحة من الموظف", approve: "اعتماد", reject: "رفض",
       sessions: "الجلسات النشطة", profile: "بيانات الموظف",
+      searchPlaceholder: "ابحث بالاسم أو رقم الموظف أو البريد", security: "الأمان والوصول",
     },
     departments: { title: "الأقسام", add: "إضافة قسم", name: "اسم القسم", count: "عدد الموظفين النشطين", provisional: "قائمة مؤقتة للتطوير — يمكن تعديلها عند توفر القائمة الرسمية.", deactivate: "إيقاف", activate: "تفعيل", rename: "إعادة تسمية" },
     audience: {
