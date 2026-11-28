@@ -21,3 +21,10 @@ dist/
 
 # Uploaded files
 backend/course_images/
+backend/uploads/
+# Database backups made before migrations
+*.db.backup-*
+
+# Test output
+e2e/screenshots/
+test-results/

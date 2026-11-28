@@ -1,7 +1,12 @@
 fastapi>=0.115,<1
 uvicorn>=0.34,<1
 sqlalchemy==2.0.51
+alembic>=1.14,<2
 psycopg[binary]>=3,<4
 pwdlib[argon2]>=0.2,<1
 pydantic-settings>=2,<3
 python-multipart>=0.0.20,<1
+# Course image validation (was imported but missing from this file).
+pillow>=11,<13
+# IANA timezone data for Africa/Cairo on systems without it (e.g. Windows).
+tzdata>=2024.1
