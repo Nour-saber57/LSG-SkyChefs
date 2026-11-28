@@ -13,7 +13,6 @@ import argparse
 import logging
 import threading
 
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from . import delivery, scans  # noqa: F401  (registers job handlers)
@@ -21,10 +20,10 @@ from .jobs import enqueue, run_due_jobs
 
 try:
     from .. import business_calendar
-    from ..config import Settings, resolve_database_url
+    from ..config import Settings, make_engine
 except ImportError:  # started from inside backend/ (legacy layout)
     import business_calendar
-    from config import Settings, resolve_database_url
+    from config import Settings, make_engine
 
 log = logging.getLogger("skychef.automation")
 
@@ -70,8 +69,7 @@ def main():
     settings = Settings()
     business_calendar.configure(settings.business_timezone)
     delivery.configure(settings)
-    url = resolve_database_url(settings.database_url)
-    engine = create_engine(url, connect_args={"timeout": 30} if url.startswith("sqlite") else {}, pool_pre_ping=True)
+    engine = make_engine(settings.database_url)
     factory = sessionmaker(engine, expire_on_commit=False)
     if args.once:
         print(tick(factory))

@@ -1,0 +1,14 @@
+.venv
+.git
+node_modules
+e2e
+docs
+backend/tests
+backend/course_images
+backend/uploads
+**/__pycache__
+*.db
+*.db-*
+*.sqlite
+.env
+.env.*

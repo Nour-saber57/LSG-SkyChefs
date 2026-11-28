@@ -17,10 +17,10 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint, delete, func, or_, select, update
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
@@ -29,6 +29,7 @@ from .audience import audience_summary, eligible_employee_ids, validate_audience
 try:
     from .. import audit, business_calendar
     from ..database import Base, Department, User
+    from .. import documents as document_store
     from ..documents import DocumentView, document_views, save_document, store_upload
     from ..i18n import t
     from ..notifications import notify_many
@@ -37,6 +38,7 @@ except ImportError:  # started from inside backend/ (legacy layout)
     import audit
     import business_calendar
     from database import Base, Department, User
+    import documents as document_store
     from documents import DocumentView, document_views, save_document, store_upload
     from i18n import t
     from notifications import notify_many
@@ -66,6 +68,9 @@ class Course(Base):
     duration: Mapped[str] = mapped_column(String(100))
     location: Mapped[str] = mapped_column(String(150))
     image_path: Mapped[str | None] = mapped_column(String(100))
+    # Image bytes when FILE_STORAGE=database (hosts without a persistent disk).
+    image_data: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    image_type: Mapped[str | None] = mapped_column(String(20))
     audience: Mapped[str] = mapped_column(String(10), default="all")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[int] = mapped_column(Integer)
@@ -179,16 +184,32 @@ def _image_extension(content_type: str, data: bytes) -> str:
     return extension
 
 
-async def _save_image(image: UploadFile | None) -> str | None:
+IMAGE_TYPES = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+
+
+async def _read_image(image: UploadFile | None) -> tuple[str, bytes] | None:
+    """Validate an uploaded course image; returns (stored name, bytes)."""
     if not image or not image.filename:
         return None
-    data = await image.read(MAX_IMAGE_SIZE + 1)
-    if len(data) > MAX_IMAGE_SIZE:
+    limit = int(document_store.upload_limit_mb(MAX_IMAGE_SIZE / 1024 / 1024) * 1024 * 1024)
+    data = await image.read(limit + 1)
+    if len(data) > limit:
         raise HTTPException(status_code=413, detail=t("course_image_large"))
-    name = f"{uuid.uuid4().hex}{_image_extension(image.content_type or '', data)}"
-    COURSE_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
-    (COURSE_IMAGES_DIR / name).write_bytes(data)
-    return name
+    return f"{uuid.uuid4().hex}{_image_extension(image.content_type or '', data)}", data
+
+
+def _store_image(course: Course, image: tuple[str, bytes] | None) -> None:
+    if image is None:
+        return
+    name, data = image
+    course.image_path = name
+    course.image_type = IMAGE_TYPES[Path(name).suffix]
+    if document_store.STORAGE == "database":
+        course.image_data = data
+    else:
+        course.image_data = None
+        COURSE_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+        (COURSE_IMAGES_DIR / name).write_bytes(data)
 
 
 # ----------------------------------------------------------------------
@@ -347,7 +368,7 @@ def create_courses_router(get_db, require_user, require_admin, require_course_vi
         course = Course(created_at=now, updated_at=now, created_by=admin.id)
         apply_fields(course, title, description, start_date, end_date, response_deadline, duration, location)
         validate_audience(db, audience, employee_ids, department_ids)
-        course.image_path = await _save_image(image)
+        _store_image(course, await _read_image(image))
         db.add(course)
         db.flush()
         set_targets(db, course, audience, employee_ids, department_ids)
@@ -389,9 +410,11 @@ def create_courses_router(get_db, require_user, require_admin, require_course_vi
         before = (course.start_date, course.end_date, course.location)
         apply_fields(course, title, description, start_date, end_date, response_deadline, duration, location)
         validate_audience(db, audience, employee_ids, department_ids)
-        new_image = await _save_image(image)
-        if new_image or remove_image:
-            course.image_path = new_image
+        new_image = await _read_image(image)
+        if new_image:
+            _store_image(course, new_image)
+        elif remove_image:
+            course.image_path = course.image_type = course.image_data = None
         set_targets(db, course, audience, employee_ids, department_ids)
         course.updated_at = int(time.time())
         db.flush()
@@ -540,6 +563,9 @@ def create_courses_router(get_db, require_user, require_admin, require_course_vi
         if (not course or not course.image_path
                 or (viewer.role != "admin" and not employee_can_see_course(db, course_id, viewer))):
             raise HTTPException(status_code=404, detail=t("course_not_found"))
+        if course.image_data is not None:
+            return Response(course.image_data, media_type=course.image_type or "application/octet-stream",
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
         image_path = (COURSE_IMAGES_DIR / course.image_path).resolve()
         if image_path.parent != COURSE_IMAGES_DIR or not image_path.is_file():
             raise HTTPException(status_code=404, detail=t("course_not_found"))

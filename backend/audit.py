@@ -4,6 +4,7 @@ Records who did what and when. Never store passwords, password hashes,
 session tokens, CSRF tokens or private HR message bodies in ``details``.
 """
 
+import os
 import time
 from datetime import datetime, timezone
 from typing import Annotated, Any
@@ -33,9 +34,14 @@ class AuditLog(Base):
 
 
 def client_ip(request: Request | None) -> str | None:
-    if request is None or request.client is None:
+    if request is None:
         return None
-    return request.client.host
+    if os.environ.get("VERCEL"):
+        # Vercel's edge sets this header (client-supplied values are replaced).
+        forwarded = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()[:64]
+    return request.client.host if request.client else None
 
 
 def record(

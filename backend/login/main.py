@@ -11,8 +11,11 @@ from contextlib import asynccontextmanager
 import hashlib
 import hmac
 import logging
+import os
 import secrets
+import threading
 import time
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
@@ -20,8 +23,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretStr
-from sqlalchemy import create_engine, delete, or_, select, text, update
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -33,8 +37,9 @@ try:
     from ..audit import create_audit_router
     from ..automation import delivery
     from ..automation.router import create_automation_router
-    from ..automation.worker import start_background
-    from ..config import REPOSITORY_DIR, Settings, resolve_database_url
+    from .. import documents as document_store
+    from ..automation.worker import start_background, tick
+    from ..config import REPOSITORY_DIR, Settings, make_engine, resolve_database_url
     from ..courses.activities import create_activities_router
     from ..courses.dashboard import create_courses_router
     from ..database import Base, LoginLimit, LoginSession, User  # noqa: F401  (re-exported)
@@ -59,8 +64,9 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from audit import create_audit_router
     from automation import delivery
     from automation.router import create_automation_router
-    from automation.worker import start_background
-    from config import REPOSITORY_DIR, Settings, resolve_database_url
+    import documents as document_store
+    from automation.worker import start_background, tick
+    from config import REPOSITORY_DIR, Settings, make_engine, resolve_database_url
     from courses.activities import create_activities_router
     from courses.dashboard import create_courses_router
     from database import Base, LoginLimit, LoginSession, User  # noqa: F401
@@ -181,17 +187,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     business_calendar.configure(settings.business_timezone)
     delivery.configure(settings)
+    document_store.configure(settings)
     request_service = RequestService()
 
     database_url = resolve_database_url(settings.database_url)
-    connect_args = {"check_same_thread": False, "timeout": 30} if database_url.startswith("sqlite") else {}
-    engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
+    if os.environ.get("VERCEL") and database_url.startswith("sqlite"):
+        raise RuntimeError("Vercel has no persistent disk: set DATABASE_URL to a PostgreSQL database.")
+    engine = make_engine(settings.database_url)
     session_factory = sessionmaker(engine, expire_on_commit=False)
+
+    startup_state = {"done": False}
+    ready_lock = threading.Lock()
+
+    def ensure_ready():
+        """Migrations and first-account bootstrap, once per process.
+
+        Runs at start-up and, as a fallback, on the first request (some
+        serverless runtimes do not send ASGI start-up events).
+        """
+        if startup_state["done"]:
+            return
+        with ready_lock:
+            if startup_state["done"]:
+                return
+            if settings.auto_migrate:
+                initialize_database(engine, settings)
+            bootstrap_admin()
+            startup_state["done"] = True
+
+    def bootstrap_admin():
+        identity = settings.bootstrap_admin_identity.strip().casefold()
+        if not identity or settings.bootstrap_admin_password is None:
+            return
+        with session_factory() as db:
+            if db.scalar(select(User.id).where(User.role == "admin").limit(1)):
+                return
+            now = int(time.time())
+            db.add(User(identity=identity, name=settings.bootstrap_admin_name, role="admin", active=True,
+                        email=identity if "@" in identity else None, must_change_password=True,
+                        password_hash=passwords.hash(settings.bootstrap_admin_password.get_secret_value()),
+                        created_at=now, password_changed_at=now))
+            db.commit()
+            log.warning("Created the first HR administrator account (%s); it must change its password.", identity)
 
     @asynccontextmanager
     async def lifespan(app):
-        if settings.auto_migrate:
-            initialize_database(engine, settings)
+        ensure_ready()
         stop = None
         if settings.run_automation_in_process:
             stop = start_background(session_factory, settings.automation_interval_seconds)
@@ -227,8 +268,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
+        if not startup_state["done"]:
+            await run_in_threadpool(ensure_ready)
         origin = request.headers.get("origin")
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in settings.frontend_origins:
+        if (
+            request.method not in {"GET", "HEAD", "OPTIONS"}
+            and origin
+            and origin not in settings.frontend_origins
+            # Same-origin requests are always fine (covers preview URLs).
+            and urlsplit(origin).netloc != request.headers.get("host", "")
+        ):
             return JSONResponse({"detail": t("origin_not_allowed")}, status_code=403)
         response = await call_next(request)
         path = request.url.path
@@ -386,7 +435,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def perform_login(payload: Credentials, request: Request, response: Response, db: Session, expected_role: str | None):
         identity = payload.identity.strip().casefold()
-        ip = request.client.host if request.client else "unknown"
+        ip = audit.client_ip(request) or "unknown"
         check_rate_limit(db, key=f"ip:{ip}", maximum=30, period=60)
         check_rate_limit(db, key=f"identity:{identity}", maximum=10, period=900)
 
@@ -486,6 +535,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         audit.record(db, "auth.logout", actor=auth[1], request=request)
         db.commit()
         response.delete_cookie(key=COOKIE_NAME, path="/", secure=settings.cookie_secure, httponly=True, samesite="lax")
+
+    @app.get("/api/v1/internal/automation/tick", include_in_schema=False)
+    def scheduled_tick(request: Request):
+        """Run one automation pass; called by a scheduler such as Vercel Cron."""
+        expected = settings.cron_secret.get_secret_value() if settings.cron_secret else ""
+        supplied = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise HTTPException(status_code=404, detail=t("not_found"))
+        return tick(session_factory)
 
     @app.get("/api/v1/calendar/today")
     def calendar_today(auth=Depends(get_session_any), db: Session = Depends(get_db)):
