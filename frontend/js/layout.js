@@ -1,7 +1,7 @@
 // Application frame: grouped sidebar, quiet top bar, account menu and
 // notification bell.
 
-import { $, el, fill, formatDateTime, get, icon, post } from "./core.js";
+import { $, el, fill, formatDateTime, get, icon, logo, post } from "./core.js";
 import { t } from "./i18n.js";
 
 // Sub-items are only shown while the user is inside that section, so the
@@ -107,8 +107,8 @@ export function buildLayout(me) {
       }))));
 
   fill($("#sidebar"),
-    el("div", { class: "brand" }, el("span", { class: "brand-mark" }, icon("plane")),
-      el("span", { class: "brand-text" }, el("strong", { text: t("app.company") }), el("small", { text: t("app.name") }))),
+    el("a", { class: "brand", href: me.role === "admin" ? "/admin/dashboard" : "/dashboard", "aria-label": t("app.company") }, logo(),
+      el("span", { class: "brand-text" }, el("strong", {}, "LSG ", el("span", { text: "Sky Chefs" })), el("small", { text: t("app.name") }))),
     nav,
     el("div", { class: "sidebar-foot" },
       el("button", { type: "button", class: "nav-link nav-logout", onclick: logout }, icon("logout"), el("span", { text: t("nav.logout") }))));

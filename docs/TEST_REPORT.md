@@ -3,6 +3,17 @@
 Only results that were actually executed are listed. Update this file after each test run that
 accompanies a change.
 
+## 2026-12-02 — brand redesign of dashboards (branch `claude/confident-turing-fdeaog`)
+
+| Suite | Command | Result |
+|---|---|---|
+| Backend, SQLite | `python -m pytest backend/tests -q` | **102 passed** (56.7 s) |
+| Backend, PostgreSQL 16 | `TEST_POSTGRES_URL=… python -m pytest backend/tests -q` | **100 passed, 2 skipped** (SQLite-only migration tests) (94.7 s) |
+| Browser end-to-end | `node e2e/request_flow.e2e.js` | **13/13 checks passed**, including "no browser errors or blocked scripts" |
+| Visual review | screenshots of both dashboards with 22 synthetic requests: desktop 1366 px, phone 390 px, dark mode; HR request inbox and My Requests | Checked by eye. Found and fixed: gold stripes covering hero numbers, duplicated axis ticks on an empty chart, overlapping last date label, tracker connector leaving the card in RTL, label style shrinking animated numbers, queue avatars invisible in dark mode, answered requests shown as "due today" |
+
+Not run for this change: axe-core accessibility scan (last run on the previous layout, 0 violations).
+
 ## 2026-12-02 — baseline for the audit (commit `1deaaec`, `main`)
 
 Environment: Python 3.13.18, PostgreSQL 16.15, Node 22.23.5, Chromium (Playwright), Linux container.

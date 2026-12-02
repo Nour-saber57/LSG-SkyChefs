@@ -57,6 +57,10 @@ export function icon(name) {
     plane: "M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z",
     calendar: "M7 2v2H4a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3V2h-2v2H9V2zm-2 8h14v9H5z",
     shield: "M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z",
+    clock: "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zm1 5h-2v6l5 3 1-1.7-4-2.3z",
+    alert: "M12 2 1 21h22zm-1 7h2v6h-2zm0 8h2v2h-2z",
+    userPlus: "M9 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 8c0-3.3 3.1-6 7-6s7 2.7 7 6v1H2zm17-12V5h-2v3h-3v2h3v3h2v-3h3V8z",
+    spark: "M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4z",
     search: "M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z",
     check: "M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z",
     paperclip: "M16.5 6.5 8.4 14.6a1.5 1.5 0 1 0 2.1 2.1l8.1-8.1a3.5 3.5 0 1 0-5-5L5.4 11.8a5.5 5.5 0 0 0 7.8 7.8l6.1-6.1-1.4-1.4-6.1 6.1a3.5 3.5 0 0 1-5-5l8.2-8.2a1.5 1.5 0 0 1 2.1 2.1l-8.1 8.1-.7-.7 8.1-8.1z",
@@ -81,6 +85,10 @@ export class ApiError extends Error {
 }
 
 let csrfToken = null;
+let leavingPage = false;
+window.addEventListener("pagehide", () => { leavingPage = true; });
+window.addEventListener("beforeunload", () => { leavingPage = true; });
+window.addEventListener("pageshow", () => { leavingPage = false; });
 
 async function csrf(refresh = false) {
   if (!csrfToken || refresh) {
@@ -116,6 +124,9 @@ export async function api(path, { method = "GET", body, raw = false } = {}) {
     try {
       response = await fetch(path, options);
     } catch {
+      // Leaving the page aborts requests in flight: that is not an error the
+      // user needs to see (audit F-17). Never settle; the page is going away.
+      if (leavingPage) return new Promise(() => {});
       throw new ApiError(t("common.networkError"), 0);
     }
     if (response.status === 401) return expired();
@@ -211,7 +222,54 @@ export function alertBox(message, kind = "info") {
   return el("div", { class: `alert alert-${kind}`, role: kind === "error" ? "alert" : "status", text: message });
 }
 
-export const loading = () => el("div", { class: "loading", role: "status" }, el("span", { class: "spinner", "aria-hidden": "true" }), t("common.loading"));
+export const loading = () => el("div", { class: "skeleton", role: "status", "aria-label": t("common.loading") },
+  el("span"), el("span"), el("span"), el("span"));
+
+export const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+/** Count numbers up from zero for elements created with countUp(). */
+export function countUp(value, format = formatNumber) {
+  const node = el("span", { text: format(0) });
+  node.dataset.target = String(value ?? 0);
+  if (reducedMotion() || !value) { node.textContent = format(value ?? 0); return node; }
+  const start = performance.now();
+  const duration = 900;
+  const tick = (now) => {
+    const p = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    node.textContent = format(p < 1 ? Math.round(value * eased) : value);
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  return node;
+}
+
+/** Fade the direct children of `container` in, one after another. */
+export function stagger(container) {
+  [...container.children].forEach((child, i) => child.style.setProperty("--i", String(i)));
+  container.classList.remove("page-enter");
+  void container.offsetWidth; // restart the animation
+  container.classList.add("page-enter");
+  return container;
+}
+
+/** The provisional brand mark (same drawing as the sign-in page). */
+export function logo(className = "brand-logo") {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  svg.setAttribute("class", className);
+  svg.setAttribute("aria-hidden", "true");
+  const circle = document.createElementNS(ns, "circle");
+  for (const [k, v] of Object.entries({ cx: 50, cy: 50, r: 48, fill: "#0a2559", stroke: "#ffffff", "stroke-opacity": ".25", "stroke-width": 3 })) circle.setAttribute(k, v);
+  svg.append(circle);
+  for (const [x1, y] of [[54, 22], [38, 34], [22, 47], [38, 60], [54, 73]]) {
+    const line = document.createElementNS(ns, "line");
+    for (const [k, v] of Object.entries({ x1, y1: y, x2: 98, y2: y, stroke: "#f5a623", "stroke-width": 5 })) line.setAttribute(k, v);
+    svg.append(line);
+  }
+  return svg;
+}
 export const emptyState = (message = t("common.empty"), action = null) => el("div", { class: "empty" }, el("p", { text: message }), action);
 
 export function errorState(error, retry) {
@@ -368,12 +426,14 @@ export async function uploadFiles(path, files, extra = {}) {
 // ---------------------------------------------------------------- Redesign components
 
 /** A quiet number tile. `attention` turns it red only when something needs action. */
-export function kpi(labelText, value, { href, attention = false, hint } = {}) {
+export function kpi(labelText, value, { href, attention = false, hint, iconName, tone, format } = {}) {
   const tag = href ? "a" : "div";
-  return el(tag, { class: `kpi${attention && value ? " attention" : ""}`, href },
-    el("span", { class: "kpi-value", text: value === null || value === undefined ? "—" : formatNumber(value) }),
+  const classes = ["kpi", attention && value ? "attention" : "", tone || ""].join(" ").trim();
+  return el(tag, { class: classes, href },
+    iconName ? el("span", { class: "kpi-icon", "aria-hidden": "true" }, icon(iconName)) : null,
+    el("span", { class: "kpi-value" }, value === null || value === undefined ? "—" : countUp(value, format)),
     el("span", { class: "kpi-label", text: labelText }),
-    hint ? el("span", { class: "muted small", text: hint }) : null);
+    hint ? el("span", { class: "kpi-hint", text: hint }) : null);
 }
 
 export function searchBox(placeholder, value = "") {

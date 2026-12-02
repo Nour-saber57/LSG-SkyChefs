@@ -3,6 +3,14 @@
 All notable changes. Dates are merge dates to `main`. Database migrations are listed explicitly.
 
 ## Unreleased
+* Brand redesign of the signed-in interface in the logo colours (navy and gold); sign-in page unchanged.
+  New HR dashboard that reads top to bottom (hero summary, attention tiles, request journey, deadline
+  queue with late/due chips, open work per service, 30-day trend chart, course participation, workload)
+  and a new employee home (hero with today's status, service tiles, step-by-step request tracker).
+  Accessible SVG charts (`frontend/js/charts.js`) with tooltips and screen-reader tables; page, number,
+  bar, panel and dialog transitions that respect reduced-motion; skeleton loading. No API or database
+  change.
+* Fixed F-17: requests aborted because the user left the page are no longer shown or logged as errors.
 * Repository audit (`docs/AUDIT_2026-12.md`) and persistent project documentation: `CLAUDE.md`,
   `docs/BUSINESS_CONTEXT.md`, `docs/SECURITY_REQUIREMENTS.md`, `docs/TEST_REPORT.md`,
   generated `docs/DATABASE_SCHEMA.md` (`python -m backend.schema_report`). `ARCHITECTURE.md`,

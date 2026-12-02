@@ -22,7 +22,7 @@ docs/AUDIT_2026-12.md. Status: ✅ done and tested · 🟡 in progress · ⬜ pl
 
 | Step | Priority | Items | Findings | Status |
 |---|---|---|---|---|
-| 0. Safety baseline | P0 | No sensitive text in notifications/external copies; remove legacy register endpoint; audit-log identity fix; ignore aborted requests (CI); upload rate limit; `.doc` off by default | F-07, F-08, F-12, F-17, F-16, F-15 | ⬜ ready to start |
+| 0. Safety baseline | P0 | No sensitive text in notifications/external copies; remove legacy register endpoint; audit-log identity fix; ignore aborted requests (CI, ✅ done); upload rate limit; `.doc` off by default | F-07, F-08, F-12, F-17, F-16, F-15 | ⬜ ready to start |
 | 1. Access control | P0/P1 | Roles + permissions with today's admin mapped to HR manager; restricted role assignment; TOTP MFA for HR; idle timeout | F-04, F-03 | ⬜ (role list ⛔ Q-04, can start with mapping) |
 | 2. Employee master data | P1 | Status, joining date, position, supervisor, leaver handling, completeness report | F-05 | ⬜ (org data ⛔ Q-02) |
 | 3. Requests completed | P1 | Employee replies; awaiting-employee / in-progress; personal-info update; general support; complaints | F-09, F-10 | ⬜ (complaints ⛔ Q-07) |

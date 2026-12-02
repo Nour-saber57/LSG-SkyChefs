@@ -1,7 +1,7 @@
 // Entry point: loads the signed-in account, draws the frame and renders the
 // screen for the current address. The server already checked the role.
 
-import { $, errorState, fill, get, loading } from "./core.js";
+import { $, errorState, fill, get, loading, stagger } from "./core.js";
 import { buildLayout } from "./layout.js";
 
 const routes = {
@@ -50,6 +50,7 @@ async function start() {
   try {
     const page = await loader();
     await page.render({ main, me });
+    stagger(main);
   } catch (error) {
     console.error(error);
     fill(main, errorState(error, () => location.reload()));
