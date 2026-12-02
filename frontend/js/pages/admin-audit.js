@@ -4,7 +4,9 @@ import { pageHeader } from "../layout.js";
 
 const ACTIONS = ["auth.login", "auth.login_failed", "request.created", "request.approved", "request.rejected", "request.responded",
   "request.assigned", "account.created", "account.deactivated", "account.password_reset", "document.uploaded", "document.downloaded",
-  "course.created", "activity.created", "settings.updated"];
+  "course.created", "activity.created", "settings.updated", "permissions.updated", "survey.published", "contract.created",
+  "contract.status_changed", "disciplinary.created", "disciplinary.viewed", "disciplinary.collected", "complaint.created",
+  "complaint.viewed", "complaint.status_changed"];
 
 export async function render({ main }) {
   const action = select([["", t("common.all")], ...ACTIONS.map((a) => [a, label("audit_actions", a)])], "", { name: "action" });

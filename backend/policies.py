@@ -208,6 +208,8 @@ def create_settings_router(get_db, require_admin, require_csrf) -> APIRouter:
     def describe(db: Session) -> dict:
         current = get_policies(db).model_dump(mode="json")
         defaults = Policies().model_dump(mode="json")
+        # Message templates fall back to the catalog texts: show those as defaults.
+        defaults["message_templates"] = {key: t(f"tpl.{key}") for key in TEMPLATE_KEYS}
         return {
             key: {
                 "value": current[key],

@@ -191,6 +191,8 @@ def create_contracts_router(get_db, require_user, require_admin, require_csrf) -
         query = select(ContractRenewal).join(User, User.id == ContractRenewal.employee_id)
         if status == "open":
             query = query.where(ContractRenewal.status.not_in(FINAL))
+        elif status == "closed":
+            query = query.where(ContractRenewal.status.in_(FINAL))
         elif status:
             query = query.where(ContractRenewal.status == status)
         if expiring is not None:

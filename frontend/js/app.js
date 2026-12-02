@@ -15,6 +15,9 @@ const routes = {
   "/hr-services/embassy-letter": () => import("./pages/services.js"),
   "/hr-services/medical-certificate": () => import("./pages/services.js"),
   "/requests": () => import("./pages/my-requests.js"),
+  "/complaints": () => import("./pages/complaints.js"),
+  "/notices": () => import("./pages/notices.js"),
+  "/contracts": () => import("./pages/notices.js"),
   "/courses": () => import("./pages/courses.js"),
   "/activities": () => import("./pages/activities.js"),
   "/notifications": () => import("./pages/notifications.js"),
@@ -32,6 +35,11 @@ const routes = {
   "/admin/reports": () => import("./pages/admin-reports.js"),
   "/admin/audit-logs": () => import("./pages/admin-audit.js"),
   "/admin/settings": () => import("./pages/admin-settings.js"),
+  "/admin/contracts": () => import("./pages/admin-contracts.js"),
+  "/admin/disciplinary": () => import("./pages/admin-disciplinary.js"),
+  "/admin/complaints": () => import("./pages/admin-complaints.js"),
+  "/admin/evaluations": () => import("./pages/admin-evaluations.js"),
+  "/admin/permissions": () => import("./pages/admin-permissions.js"),
 };
 
 async function start() {

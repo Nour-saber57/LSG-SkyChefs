@@ -6,17 +6,25 @@ import { t } from "./i18n.js";
 
 // Sub-items are only shown while the user is inside that section, so the
 // sidebar stays short.
+const REQUEST_PERMISSIONS = ["requests", "insurance", "medical"];
 const NAV = {
   user: [
     { items: [
       { href: "/dashboard", label: "nav.home", icon: "home" },
       { href: "/hr-services", label: "nav.services", icon: "briefcase", children: [
+        { href: "/hr-services/salary-certificate", label: "nav.salaryCertificate" },
         { href: "/hr-services/salary", label: "nav.salary" },
         { href: "/hr-services/hr-letter", label: "nav.letters" },
+        { href: "/hr-services/embassy-letter", label: "nav.embassyLetter" },
         { href: "/hr-services/holidays", label: "nav.holidays" },
         { href: "/hr-services/insurance", label: "nav.insurance" },
+        { href: "/hr-services/medical-certificate", label: "nav.medical" },
       ] },
       { href: "/requests", label: "nav.myRequests", icon: "inbox" },
+    ] },
+    { label: "nav.groups.affairs", items: [
+      { href: "/notices", label: "nav.notices", icon: "file" },
+      { href: "/complaints", label: "nav.complaints", icon: "shield" },
     ] },
     { label: "nav.groups.learning", items: [
       { href: "/courses", label: "nav.courses", icon: "book" },
@@ -27,36 +35,55 @@ const NAV = {
       { href: "/profile", label: "nav.profile", icon: "user" },
     ] },
   ],
+  // `perm`: HR permission(s) needed to see the item. The server checks the
+  // same permissions on every API call; hiding a link is only a convenience.
   admin: [
     { items: [
       { href: "/admin/dashboard", label: "nav.dashboard", icon: "home" },
-      { href: "/admin/requests", label: "nav.requests", icon: "inbox", children: [
-        { href: "/admin/requests?category=salary", label: "nav.salaryAdmin" },
-        { href: "/admin/requests?category=hr_letter", label: "nav.lettersAdmin" },
-        { href: "/admin/requests?category=holiday", label: "nav.holidaysAdmin" },
-        { href: "/admin/requests?category=insurance", label: "nav.insuranceAdmin" },
+      { href: "/admin/requests", label: "nav.requests", icon: "inbox", perm: REQUEST_PERMISSIONS, children: [
+        { href: "/admin/requests?category=salary_certificate", label: "category.salary_certificate", perm: "requests" },
+        { href: "/admin/requests?category=salary", label: "nav.salaryAdmin", perm: "requests" },
+        { href: "/admin/requests?category=hr_letter", label: "nav.lettersAdmin", perm: "requests" },
+        { href: "/admin/requests?category=embassy_letter", label: "category.embassy_letter", perm: "requests" },
+        { href: "/admin/requests?category=holiday", label: "nav.holidaysAdmin", perm: "requests" },
+        { href: "/admin/requests?category=insurance", label: "nav.insuranceAdmin", perm: "insurance" },
+        { href: "/admin/requests?category=insurance_letter", label: "category.insurance_letter", perm: "insurance" },
+        { href: "/admin/requests?category=job_title_letter", label: "category.job_title_letter", perm: "insurance" },
+        { href: "/admin/requests?category=medical_certificate", label: "category.medical_certificate", perm: "medical" },
       ] },
     ] },
+    { label: "nav.groups.affairs", items: [
+      { href: "/admin/contracts", label: "nav.contracts", icon: "calendar", perm: "contracts" },
+      { href: "/admin/disciplinary", label: "nav.disciplinary", icon: "file", perm: "disciplinary" },
+      { href: "/admin/complaints", label: "nav.complaintsAdmin", icon: "shield", perm: "complaints" },
+    ] },
     { label: "nav.groups.people", items: [
-      { href: "/admin/employees", label: "nav.employees", icon: "users" },
-      { href: "/admin/departments", label: "nav.departments", icon: "grid" },
+      { href: "/admin/employees", label: "nav.employees", icon: "users", perm: "employees" },
+      { href: "/admin/departments", label: "nav.departments", icon: "grid", perm: "employees" },
+      { href: "/admin/permissions", label: "nav.permissions", icon: "shield", perm: "access_admin" },
     ] },
     { label: "nav.groups.learning", items: [
-      { href: "/admin/courses", label: "nav.courses", icon: "book" },
-      { href: "/admin/activities", label: "nav.activities", icon: "star" },
+      { href: "/admin/courses", label: "nav.courses", icon: "book", perm: "training" },
+      { href: "/admin/evaluations", label: "nav.evaluations", icon: "chart", perm: "training" },
+      { href: "/admin/activities", label: "nav.activities", icon: "star", perm: "activities" },
     ] },
     { label: "nav.groups.records", items: [
       { href: "/admin/documents", label: "nav.documents", icon: "file" },
-      { href: "/admin/reports", label: "nav.reports", icon: "chart" },
-      { href: "/admin/audit-logs", label: "nav.audit", icon: "list" },
+      { href: "/admin/reports", label: "nav.reports", icon: "chart", perm: "reports" },
+      { href: "/admin/audit-logs", label: "nav.audit", icon: "list", perm: "audit" },
     ] },
     { label: "nav.groups.system", items: [
       { href: "/admin/notifications", label: "nav.notifications", icon: "bell", badge: true },
-      { href: "/admin/automation", label: "nav.automation", icon: "bolt" },
-      { href: "/admin/settings", label: "nav.settings", icon: "cog" },
+      { href: "/admin/automation", label: "nav.automation", icon: "bolt", perm: "system" },
+      { href: "/admin/settings", label: "nav.settings", icon: "cog", perm: "system" },
     ] },
   ],
 };
+
+function allowed(item, granted) {
+  if (!item.perm) return true;
+  return (Array.isArray(item.perm) ? item.perm : [item.perm]).some((p) => granted.has(p));
+}
 
 function matches(href) {
   const url = new URL(href, location.origin);
@@ -94,7 +121,11 @@ function popover(button, panel, onOpen) {
 
 export function buildLayout(me) {
   const passwordOnly = me.must_change_password;
-  const groups = passwordOnly ? [] : (NAV[me.role] || []);
+  const granted = new Set(me.permissions || []);
+  const groups = (passwordOnly ? [] : (NAV[me.role] || []))
+    .map((group) => ({ ...group, items: group.items.filter((item) => allowed(item, granted))
+      .map((item) => ({ ...item, children: item.children?.filter((c) => allowed(c, granted)) })) }))
+    .filter((group) => group.items.length);
   const nav = el("nav", { class: "sidebar-nav", "aria-label": t("app.menu") },
     groups.map((group) => el("div", { class: "nav-group" },
       group.label ? el("div", { class: "nav-group-label", text: t(group.label) }) : null,
