@@ -82,7 +82,13 @@ export function columnChart(points, { caption, unit = "" } = {}) {
     }
     if ((points.length - 1 - i) % 7 === 0) { // weekly, anchored on today
       const date = new Date(`${point.date}T12:00:00Z`);
-      const label = svgEl("text", { x: x + barW / 2, y: height - 6, "text-anchor": "middle" });
+      // Keep the first and last labels inside the chart.
+      const cx = x + barW / 2;
+      // In RTL, SVG "start" is the text's right edge.
+      const side = cx - x0 < 30 ? "left" : x1 - cx < 30 ? "right" : "middle";
+      const anchor = side === "middle" ? "middle" : (side === "left") !== rtl ? "start" : "end";
+      const lx = side === "left" ? x0 : side === "right" ? x1 : cx;
+      const label = svgEl("text", { x: lx, y: height - 6, "text-anchor": anchor });
       label.textContent = new Intl.DateTimeFormat("ar-EG-u-nu-latn", { day: "numeric", month: "short", timeZone: "UTC" }).format(date);
       axis.append(label);
     }

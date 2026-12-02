@@ -99,7 +99,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   display: flex; flex-direction: column; padding: 1.25rem .75rem 1rem; color: #d7e0f0;
   background: linear-gradient(180deg, var(--navy) 0%, var(--navy-900) 100%);
 }
-.brand { display: flex; align-items: center; gap: .75rem; padding: 0 .55rem 1.4rem; }
+.brand { display: flex; align-items: center; gap: .75rem; padding: 0 .55rem 1.4rem; text-decoration: none; }
 .brand-logo { width: 2.5rem; height: 2.5rem; flex: none; }
 .brand-text { display: grid; line-height: 1.25; direction: ltr; text-align: start; }
 [dir="rtl"] .brand-text { text-align: right; }
