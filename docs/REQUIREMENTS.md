@@ -101,10 +101,10 @@ national ID itself is **never stored** by the platform.
 | G3 | Arabic primary language, full RTL; English later | Implemented (Arabic UI and backend messages; translation catalogs `frontend/js/i18n.js`, `backend/i18n.py`) |
 | G4 | Provisional branding, not represented as official | The design reuses the project's existing navy/amber; flagged in code comments and here |
 | G5 | 30-day active view; older requests in history; nothing auto-deleted | Provisional 30 days, configurable. No automatic deletion anywhere |
-| G6 | React/TypeScript migration | Not approved — recommendation in ARCHITECTURE.md §7 |
+| G6 | React/TypeScript migration | Not approved — recommendation in SYSTEM_ARCHITECTURE.md §7 |
 
 ## H. Investigations
 
 Open. Nothing is built. No investigation data model, page or API exists, so
-nothing can be exposed. A proposed design is in ARCHITECTURE.md §9 for
+nothing can be exposed. A proposed design is in SYSTEM_ARCHITECTURE.md §9 for
 discussion once the procedure is known.

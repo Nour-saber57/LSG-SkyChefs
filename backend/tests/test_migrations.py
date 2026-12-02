@@ -133,3 +133,12 @@ def test_data_survives_restart(tmp_path):
         detail = employee.get(f"/api/v1/requests/{created['id']}").json()
         assert detail["reference"] == created["reference"]
         assert detail["message"] == "Still here?"
+
+
+def test_schema_document_is_current():
+    """docs/DATABASE_SCHEMA.md must match the migrations (regenerate with
+    `python -m backend.schema_report --write`)."""
+    from backend.config import REPOSITORY_DIR
+    from backend.schema_report import render
+
+    assert (REPOSITORY_DIR / "docs" / "DATABASE_SCHEMA.md").read_text(encoding="utf-8") == render()

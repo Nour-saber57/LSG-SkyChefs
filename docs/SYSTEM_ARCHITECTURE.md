@@ -1,4 +1,7 @@
-# Architecture
+# System architecture
+
+Describes the system as built (main at the time of the 2026-12 audit). Findings and planned
+changes: docs/AUDIT_2026-12.md and docs/PRODUCT_ROADMAP.md.
 
 Status key: ✅ implemented and tested · 🟡 proposed / awaiting a decision
 
@@ -40,9 +43,10 @@ backend/
   automation/          events, jobs (queue), scans, delivery, worker, API  ✅
   migrations/          Alembic 0001 baseline · 0002 lifecycle · 0003 this phase ✅
   login/               app factory, auth, pages, CLI                       ✅
-  tests/               94 pytest tests (isolated SQLite per test)          ✅
+  tests/               101 pytest tests (SQLite per test; PostgreSQL via TEST_POSTGRES_URL) ✅
 frontend/              Arabic RTL app (ES modules, no build step)          ✅
 e2e/                   Playwright end-to-end test                          ✅
+api/index.py, vercel.json  Vercel entry point and configuration (demo)    ✅
 ```
 
 ## 3. Data model
@@ -199,15 +203,10 @@ tables (`investigation_cases`, `case_parties`, `case_evidence`,
 read audited, and no employee visibility unless the procedure says so.
 Nothing is built until the procedure and access rules are confirmed.
 
-## 10. Roadmap
+## 10. Deployment
 
-| # | Item | Status |
-|---|---|---|
-| 1–3 | Request lifecycle, employee tracking, HR management | ✅ |
-| 4 | Employee and department management | ✅ (bulk import not built) |
-| 5 | Secure document attachments | ✅ (templates/PDF generation open) |
-| 6 | Courses and activities | ✅ (attendance open) |
-| 7 | Notifications and automation | ✅ (email/SMS provider open) |
-| 8 | Arabic RTL frontend | ✅ |
-| 9 | Dashboards and reports | ✅ |
-| 10 | Deployment preparation | 🟡 Dockerfile, managed PostgreSQL, backups and monitoring once a cloud provider is chosen |
+* Development: SQLite file, in-process automation thread.
+* Vercel (demo/staging): serverless function, Neon PostgreSQL, files in the database, daily Vercel Cron — docs/DEPLOYMENT_VERCEL.md.
+* Production: not decided (OPEN_QUESTIONS Q-10); recommended an always-on app server + worker + managed PostgreSQL + object storage with tested backups (audit F-01).
+
+Roadmap: docs/PRODUCT_ROADMAP.md.
