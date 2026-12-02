@@ -25,6 +25,17 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from i18n import t, validation_message
 
 REQUEST_CATEGORIES = ("salary", "hr_letter", "holiday", "insurance", "insurance_change")
+# Categories added in Phase 3, whose processing target is set in hours.
+TARGET_CATEGORIES = ("salary_certificate", "embassy_letter", "insurance_letter", "job_title_letter",
+                     "medical_certificate")
+TARGET_UNITS = ("elapsed_hours", "working_hours", "working_days")
+# Message templates HR may reword. Allowed placeholder: {reference}.
+TEMPLATE_KEYS = (
+    "submitted.salary_certificate", "submitted.embassy_letter", "submitted.insurance_letter",
+    "submitted.job_title_letter", "submitted.medical_certificate",
+    "ready.salary_certificate", "ready.embassy_letter", "ready.insurance_letter", "ready.job_title_letter",
+    "disciplinary.notice", "contract.notice",
+)
 SAFE_DOCUMENT_TYPES = ("pdf", "doc", "docx", "jpg", "jpeg", "png", "webp")
 
 
@@ -54,6 +65,22 @@ class Policies(BaseModel):
             "insurance_change": 5,
         }
     )
+    # Phase 3 processing targets requested by HR: 48 h for letters and
+    # certificates, 24 h for medical certificates. Whether "hours" means
+    # elapsed hours or hours on working days is not confirmed (provisional:
+    # working_hours = the clock runs only on working days).
+    request_targets: dict[str, dict] = Field(
+        default_factory=lambda: {
+            "salary_certificate": {"amount": 48, "unit": "working_hours"},
+            "embassy_letter": {"amount": 48, "unit": "working_hours"},
+            "insurance_letter": {"amount": 48, "unit": "working_hours"},
+            "job_title_letter": {"amount": 48, "unit": "working_hours"},
+            "medical_certificate": {"amount": 24, "unit": "working_hours"},
+        }
+    )
+    # Empty = the built-in Arabic wording (see backend/i18n.py).
+    message_templates: dict[str, str] = Field(default_factory=dict)
+    notify_employee_when_overdue: bool = False
     overdue_reminder_repeat_hours: int = Field(default=24, ge=1, le=24 * 14)
     course_reminder_days: list[int] = Field(default_factory=lambda: [3, 1])
     activity_reminder_days: list[int] = Field(default_factory=lambda: [1])
@@ -62,6 +89,10 @@ class Policies(BaseModel):
     document_max_mb: int = Field(default=10, ge=1, le=50)
     active_request_days: int = Field(default=30, ge=1, le=3650)
     password_min_length: int = Field(default=10, ge=8, le=128)
+    survey_reminder_days_before_close: list[int] = Field(default_factory=lambda: [2])
+    # Off until HR confirms the contract procedure (empty list = no reminders).
+    contract_expiry_reminder_days: list[int] = Field(default_factory=list)
+    disciplinary_acknowledgement_enabled: bool = True
 
     @field_validator("working_days")
     @classmethod
@@ -77,7 +108,42 @@ class Policies(BaseModel):
             raise ValueError(t("v.invalid"))
         return value
 
-    @field_validator("course_reminder_days", "activity_reminder_days")
+    @field_validator("request_targets")
+    @classmethod
+    def _targets(cls, value):
+        cleaned = {}
+        for key, target in value.items():
+            if key not in TARGET_CATEGORIES or not isinstance(target, dict):
+                raise ValueError(t("v.invalid"))
+            unit, amount = target.get("unit"), target.get("amount")
+            if unit not in TARGET_UNITS or not isinstance(amount, int) or isinstance(amount, bool):
+                raise ValueError(t("v.invalid"))
+            limit = 60 if unit == "working_days" else 24 * 60
+            if not 0 <= amount <= limit:
+                raise ValueError(t("v.invalid"))
+            cleaned[key] = {"amount": amount, "unit": unit}
+        return cleaned
+
+    @field_validator("message_templates")
+    @classmethod
+    def _templates(cls, value):
+        cleaned = {}
+        for key, text in value.items():
+            if key not in TEMPLATE_KEYS or not isinstance(text, str):
+                raise ValueError(t("v.invalid"))
+            text = text.strip()
+            if len(text) > 500:
+                raise ValueError(t("v.too_long", max=500))
+            try:
+                text.format(reference="X")
+            except (KeyError, IndexError, ValueError):
+                raise ValueError(t("template_placeholder")) from None
+            if text:
+                cleaned[key] = text
+        return cleaned
+
+    @field_validator("course_reminder_days", "activity_reminder_days", "survey_reminder_days_before_close",
+                     "contract_expiry_reminder_days")
     @classmethod
     def _reminders(cls, value):
         if any(not 0 <= v <= 60 for v in value):
@@ -106,7 +172,24 @@ PROVISIONAL = {
     "activity_reminder_days",
     "active_request_days",
     "password_min_length",
+    "request_targets",
+    "message_templates",
+    "notify_employee_when_overdue",
+    "survey_reminder_days_before_close",
+    "contract_expiry_reminder_days",
+    "disciplinary_acknowledgement_enabled",
 }
+
+
+def template(db: Session, key: str, **values) -> str:
+    """HR-configured wording for ``key``, or the built-in Arabic default."""
+    custom = get_policies(db).message_templates.get(key)
+    if custom:
+        try:
+            return custom.format(**values)
+        except (KeyError, IndexError, ValueError):
+            pass
+    return t(f"tpl.{key}", **values)
 
 
 def get_policies(db: Session) -> Policies:

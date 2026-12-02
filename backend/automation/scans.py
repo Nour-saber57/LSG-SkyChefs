@@ -19,8 +19,9 @@ try:
     from ..courses.dashboard import Course, CourseDecision, course_closed, course_eligible_ids
     from ..database import User
     from ..hr_requests import workflow
-    from ..hr_requests.models import HRRequest
+    from ..hr_requests.models import HRRequest, RequestEvent
     from ..i18n import t
+    from ..permissions import holders
     from ..notifications import Notification, notify, notify_many
     from ..policies import AppSetting, get_policies
 except ImportError:  # started from inside backend/ (legacy layout)
@@ -29,8 +30,9 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from courses.dashboard import Course, CourseDecision, course_closed, course_eligible_ids
     from database import User
     from hr_requests import workflow
-    from hr_requests.models import HRRequest
+    from hr_requests.models import HRRequest, RequestEvent
     from i18n import t
+    from permissions import holders
     from notifications import Notification, notify, notify_many
     from policies import AppSetting, get_policies
 
@@ -45,10 +47,13 @@ PERIODIC = {
 
 @job("scan.overdue_requests")
 def overdue_requests(db, payload) -> str:
+    """Requests past their target: record it on the timeline once, remind the
+    responsible HR staff (once per repeat period) and, if the policy says so,
+    tell the employee once. Nothing is decided automatically."""
     now = business_calendar.now()
     policies = get_policies(db)
     repeat = policies.overdue_reminder_repeat_hours * 3600
-    hr_ids = list(db.scalars(select(User.id).where(User.role == "admin", User.active.is_(True))))
+    handlers: dict[str, list[int]] = {}
     rows = db.execute(
         select(HRRequest, User.name)
         .join(User, User.id == HRRequest.employee_id)
@@ -56,14 +61,32 @@ def overdue_requests(db, payload) -> str:
     ).all()
     sent = 0
     for entry, employee_name in rows:
+        meta = workflow.CATEGORIES.get(entry.category)
+        permission = meta.permission if meta else "requests"
+        sensitive = bool(meta and meta.sensitive)
+        if permission not in handlers:
+            handlers[permission] = holders(db, permission)
         assignee = db.get(User, entry.assigned_to_id) if entry.assigned_to_id else None
-        recipients = [assignee.id] if assignee and assignee.active else hr_ids
+        recipients = ([assignee.id] if assignee and assignee.id in handlers[permission]
+                      else handlers[permission])
+        # Mark it once on the timeline (internal: HR's own deadline tracking).
+        if not db.scalar(select(RequestEvent.id).where(RequestEvent.request_id == entry.id,
+                                                       RequestEvent.kind == "overdue",
+                                                       RequestEvent.created_at >= entry.due_at)):
+            db.add(RequestEvent(request_id=entry.id, actor_id=None, kind="overdue", internal=True,
+                                created_at=now))
+            if policies.notify_employee_when_overdue:
+                notify(db, entry.employee_id, "request.delayed", t("n.delayed.title", reference=entry.reference),
+                       t("n.delayed.body"), f"/requests?id={entry.id}",
+                       dedupe_key=f"delayed:{entry.id}:{entry.due_at}")
         # One reminder per repeat period (default: once a day while overdue).
         period = (now - entry.due_at) // repeat
         due = business_calendar.local(entry.due_at).strftime("%Y-%m-%d %H:%M")
+        kind = "private.request.overdue" if sensitive else "request.overdue"
+        body = (t("n.overdue.body_private", due=due) if sensitive else
+                t("n.overdue.body", category=t(f"category.{entry.category}"), name=employee_name, due=due))
         for uid in recipients:
-            if notify(db, uid, "request.overdue", t("n.overdue.title", reference=entry.reference),
-                      t("n.overdue.body", category=t(f"category.{entry.category}"), name=employee_name, due=due),
+            if notify(db, uid, kind, t("n.overdue.title", reference=entry.reference), body,
                       f"/admin/requests?id={entry.id}", dedupe_key=f"overdue:{entry.id}:{period}:{uid}"):
                 sent += 1
     db.commit()
@@ -167,13 +190,17 @@ def dispatch_deliveries(db, payload) -> str:
         adapter = delivery.adapter_for(item.channel)
         if adapter is None:
             continue  # channel switched off; keep pending
-        body = notification.body or ""
+        title, body = notification.title, notification.body or ""
+        if notification.kind.startswith("private."):
+            # Confidential records (medical, complaints, disciplinary): email/SMS
+            # carry a generic text only; the details stay behind the login.
+            title, body = t("n.private.title"), t("n.private.body")
         link = delivery.public_link(notification.link)
         if link:
             body = f"{body}\n\n{link}".strip()
         item.attempts += 1
         try:
-            item.status = adapter.send(item.destination, notification.title, body)
+            item.status = adapter.send(item.destination, title, body)
             item.sent_at = business_calendar.now()
             item.last_error = None
             results[item.status] += 1

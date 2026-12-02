@@ -35,6 +35,7 @@ try:
     from .hr_requests.models import HRRequest, RequestEvent
     from .i18n import t
     from .notifications import notify
+    from .permissions import effective_permissions
     from .policies import get_policies
 except ImportError:  # started from inside backend/ (legacy layout)
     import audit
@@ -44,6 +45,7 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from hr_requests.models import HRRequest, RequestEvent
     from i18n import t
     from notifications import notify
+    from permissions import effective_permissions
     from policies import get_policies
 
 DOCUMENTS_DIR = Path(os.environ.get("DOCUMENTS_DIR", str(BACKEND_DIR / "uploads" / "documents"))).resolve()
@@ -92,6 +94,10 @@ class Document(Base):
     created_at: Mapped[int] = mapped_column(Integer, index=True)
     deleted_at: Mapped[int | None] = mapped_column(Integer)
     deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # Attachments of other records (complaint, disciplinary_notice,
+    # contract_renewal); access follows that record's permission.
+    owner_type: Mapped[str | None] = mapped_column(String(30))
+    owner_id: Mapped[int | None] = mapped_column(Integer)
     # File bytes when FILE_STORAGE=database (hosts without a persistent disk).
     content: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
@@ -164,16 +170,26 @@ async def store_upload(db: Session, upload: UploadFile) -> tuple[str, str, bytes
     return name, extension, data
 
 
+# Documents of other records: owner_type -> HR permission needed.
+OWNER_PERMISSIONS = {
+    "complaint": "complaints",
+    "disciplinary_notice": "disciplinary",
+    "contract_renewal": "contracts",
+}
+
+
 def save_document(db: Session, *, name: str, extension: str, data: bytes, uploader: User,
                   description: str, internal: bool, request_id: int | None = None,
-                  course_id: int | None = None) -> Document:
+                  course_id: int | None = None, owner_type: str | None = None,
+                  owner_id: int | None = None) -> Document:
     stored_name = uuid.uuid4().hex
     if STORAGE != "database":
         DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
         (DOCUMENTS_DIR / stored_name).write_bytes(data)
     document = Document(
         content=data if STORAGE == "database" else None,
-        request_id=request_id, course_id=course_id, uploaded_by=uploader.id,
+        request_id=request_id, course_id=course_id, owner_type=owner_type, owner_id=owner_id,
+        uploaded_by=uploader.id,
         original_name=name, stored_name=stored_name, extension=extension, size=len(data),
         sha256=hashlib.sha256(data).hexdigest(), description=(description or "").strip()[:500],
         internal=internal, created_at=int(time.time()),
@@ -184,7 +200,7 @@ def save_document(db: Session, *, name: str, extension: str, data: bytes, upload
 
 
 def document_views(db: Session, *, request_id: int | None = None, course_id: int | None = None,
-                   include_internal: bool) -> list[DocumentView]:
+                   owner: tuple[str, int] | None = None, include_internal: bool) -> list[DocumentView]:
     query = (
         select(Document, User.name, User.role)
         .outerjoin(User, User.id == Document.uploaded_by)
@@ -195,6 +211,8 @@ def document_views(db: Session, *, request_id: int | None = None, course_id: int
         query = query.where(Document.request_id == request_id)
     if course_id is not None:
         query = query.where(Document.course_id == course_id)
+    if owner is not None:
+        query = query.where(Document.owner_type == owner[0], Document.owner_id == owner[1])
     if not include_internal:
         query = query.where(Document.internal.is_(False))
     return [
@@ -211,11 +229,39 @@ def document_views(db: Session, *, request_id: int | None = None, course_id: int
     ]
 
 
+def request_permission(db: Session, request_id: int) -> tuple[str | None, bool]:
+    """(permission, sensitive) of the request a document belongs to."""
+    category = db.scalar(select(HRRequest.category).where(HRRequest.id == request_id))
+    meta = workflow.CATEGORIES.get(category)
+    return (meta.permission, meta.sensitive) if meta else (None, False)
+
+
+def hr_can_access(db: Session, document: Document, user: User) -> bool:
+    """HR access follows the permission of the record the file belongs to."""
+    granted = effective_permissions(user)
+    if document.request_id is not None:
+        return request_permission(db, document.request_id)[0] in granted
+    if document.course_id is not None:
+        return "training" in granted
+    if document.owner_type is not None:
+        return OWNER_PERMISSIONS.get(document.owner_type) in granted
+    return False
+
+
+def owner_can_access(db: Session, document: Document, user: User) -> bool:
+    """Employee access to documents of other records (checked by their module)."""
+    try:
+        from .cases import employee_owns
+    except ImportError:  # legacy layout
+        from cases import employee_owns
+    return employee_owns(db, document.owner_type, document.owner_id, user)
+
+
 def can_download(db: Session, document: Document, user: User) -> bool:
     if document.deleted_at is not None:
         return False
     if user.role == "admin":
-        return True
+        return hr_can_access(db, document, user)
     if document.internal:
         return False
     if document.request_id is not None:
@@ -227,7 +273,22 @@ def can_download(db: Session, document: Document, user: User) -> bool:
         except ImportError:  # legacy layout
             from courses.dashboard import employee_can_see_course
         return employee_can_see_course(db, document.course_id, user)
+    if document.owner_type is not None:
+        return owner_can_access(db, document, user)
     return False
+
+
+def audit_entity_for(db: Session, document: Document) -> str:
+    """Documents of confidential records are logged under their own entity type."""
+    if document.request_id is not None and request_permission(db, document.request_id)[1]:
+        return "medical_document"
+    if document.owner_type in ("complaint", "disciplinary_notice"):
+        return f"{document.owner_type.split('_')[0]}_document"
+    return "document"
+
+
+def confidential(db: Session, document: Document) -> bool:
+    return audit_entity_for(db, document) != "document"
 
 
 # ----------------------------------------------------------------------
@@ -247,8 +308,11 @@ def create_documents_router(get_db, get_current_user, require_user, require_admi
         entry.updated_at = now
         db.add(RequestEvent(request_id=entry.id, actor_id=uploader.id, kind="document_added",
                             body=name, internal=internal, created_at=now))
-        audit.record(db, "document.uploaded", actor=uploader, entity_type="document", entity_id=document.id,
-                     request=request, details={"reference": entry.reference, "name": name, "internal": internal})
+        details = {"reference": entry.reference, "internal": internal}
+        if not confidential(db, document):
+            details["name"] = name  # file names of confidential records may reveal content
+        audit.record(db, "document.uploaded", actor=uploader, entity_type=audit_entity_for(db, document),
+                     entity_id=document.id, request=request, details=details)
         return document
 
     @router.post("/api/v1/requests/{request_id}/documents", response_model=DocumentView, status_code=201,
@@ -282,12 +346,14 @@ def create_documents_router(get_db, get_current_user, require_user, require_admi
         db: Session = Depends(get_db),
     ):
         entry = db.get(HRRequest, request_id)
-        if entry is None:
+        meta = workflow.CATEGORIES.get(entry.category) if entry else None
+        if entry is None or meta.permission not in effective_permissions(admin):
             raise HTTPException(status_code=404, detail=t("request_not_found"))
         document = await attach_to_request(db, entry, admin, file, description, internal, request)
         if not internal:
-            notify(db, entry.employee_id, "request.document", t("n.document", reference=entry.reference),
-                   document.original_name, f"/requests?id={entry.id}",
+            notify(db, entry.employee_id, "private.request.document" if meta.sensitive else "request.document",
+                   t("n.document", reference=entry.reference),
+                   "" if meta.sensitive else document.original_name, f"/requests?id={entry.id}",
                    dedupe_key=f"document:{document.id}:employee")
         db.commit()
         return next(v for v in document_views(db, request_id=entry.id, include_internal=True) if v.id == document.id)
@@ -303,7 +369,8 @@ def create_documents_router(get_db, get_current_user, require_user, require_admi
             path = (DOCUMENTS_DIR / document.stored_name).resolve()
             if path.parent != DOCUMENTS_DIR or not path.is_file():
                 raise HTTPException(status_code=404, detail=t("doc_not_found"))
-        audit.record(db, "document.downloaded", actor=user, entity_type="document", entity_id=document.id, request=request)
+        audit.record(db, "document.downloaded", actor=user, entity_type=audit_entity_for(db, document),
+                     entity_id=document.id, request=request)
         db.commit()
         ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", document.original_name) or "document"
         media_type = CONTENT_TYPES.get(document.extension, "application/octet-stream")
@@ -321,19 +388,21 @@ def create_documents_router(get_db, get_current_user, require_user, require_admi
     @router.delete("/api/v1/admin/documents/{document_id}", status_code=204, dependencies=[Depends(require_csrf)])
     def remove(document_id: int, request: Request, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
         document = db.get(Document, document_id)
-        if document is None or document.deleted_at is not None:
+        if document is None or document.deleted_at is not None or not hr_can_access(db, document, admin):
             raise HTTPException(status_code=404, detail=t("doc_not_found"))
         now = int(time.time())
         document.deleted_at, document.deleted_by = now, admin.id
         if document.request_id:
             db.add(RequestEvent(request_id=document.request_id, actor_id=admin.id, kind="document_removed",
                                 body=document.original_name, internal=True, created_at=now))
-        audit.record(db, "document.removed", actor=admin, entity_type="document", entity_id=document.id,
-                     request=request, details={"name": document.original_name})
+        audit.record(db, "document.removed", actor=admin, entity_type=audit_entity_for(db, document),
+                     entity_id=document.id, request=request,
+                     details={} if confidential(db, document) else {"name": document.original_name})
         db.commit()
 
-    @router.get("/api/v1/admin/documents", dependencies=[Depends(require_admin)])
+    @router.get("/api/v1/admin/documents")
     def list_documents(
+        admin: User = Depends(require_admin),
         db: Session = Depends(get_db),
         q: Annotated[str | None, Query(max_length=100)] = None,
         kind: Annotated[str | None, Query(pattern="^(request|course)$")] = None,
@@ -344,6 +413,15 @@ def create_documents_router(get_db, get_current_user, require_user, require_admi
         Uploader = aliased(User)
         Employee = aliased(User)
         conditions = [] if include_removed else [Document.deleted_at.is_(None)]
+        # Only documents this HR account may open: requests of visible categories,
+        # course files with the training permission, other records by owner type.
+        granted = effective_permissions(admin)
+        visible = workflow.categories_for(granted)
+        owners = [o for o, p in OWNER_PERMISSIONS.items() if p in granted]
+        scope = [HRRequest.category.in_(visible), Document.owner_type.in_(owners)]
+        if "training" in granted:
+            scope.append(Document.course_id.is_not(None))
+        conditions.append(or_(*scope))
         if kind == "request":
             conditions.append(Document.request_id.is_not(None))
         elif kind == "course":

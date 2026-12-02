@@ -48,12 +48,15 @@ try:
     from ..hr_requests.service import RequestService
     from ..hr_services.HrLetter import create_hr_letter_router
     from ..hr_services.holidays import create_holidays_router
+    from ..hr_services.letters import create_letters_router
+    from ..hr_services.medical import create_medical_router
     from ..hr_services.salary import create_salary_router
     from ..i18n import t, validation_message
     from ..insurance.changing import create_insurance_change_router
     from ..insurance.insuranceRequest import create_insurance_router
     from ..migrate import run_migrations
     from ..notifications import create_notifications_router
+    from ..permissions import check_route, create_permissions_router, effective_permissions
     from ..policies import create_settings_router
     from ..reports import create_reports_router
     from ..security import COOKIE_NAME, DUMMY_HASH, digest, normalize_work_email, passwords  # noqa: F401
@@ -75,12 +78,15 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from hr_requests.service import RequestService
     from hr_services.HrLetter import create_hr_letter_router
     from hr_services.holidays import create_holidays_router
+    from hr_services.letters import create_letters_router
+    from hr_services.medical import create_medical_router
     from hr_services.salary import create_salary_router
     from i18n import t, validation_message
     from insurance.changing import create_insurance_change_router
     from insurance.insuranceRequest import create_insurance_router
     from migrate import run_migrations
     from notifications import create_notifications_router
+    from permissions import check_route, create_permissions_router, effective_permissions
     from policies import create_settings_router
     from reports import create_reports_router
     from security import COOKIE_NAME, DUMMY_HASH, digest, normalize_work_email, passwords  # noqa: F401
@@ -118,6 +124,13 @@ class PublicUser(BaseModel):
     name: str
     role: str
     must_change_password: bool = False
+    permissions: list[str] = []
+
+
+def public_user(user: User) -> PublicUser:
+    return PublicUser(id=user.id, identity=user.identity, name=user.name, role=user.role,
+                      must_change_password=bool(user.must_change_password),
+                      permissions=sorted(effective_permissions(user)))
 
 
 class LoginResult(BaseModel):
@@ -367,9 +380,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_current_user(auth=Depends(get_current_session)):
         return auth[1]
 
-    def require_admin(user: User = Depends(get_current_user)):
+    def require_admin(request: Request, user: User = Depends(get_current_user)):
         if user.role != "admin":
             raise HTTPException(status_code=403, detail=t("admin_required"))
+        # Which HR permission this admin path needs (backend/permissions.py).
+        check_route(user, request.method, request.url.path)
         return user
 
     def require_user(user: User = Depends(get_current_user)):
@@ -392,6 +407,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(create_holidays_router(**common, service=request_service))
     app.include_router(create_insurance_router(**common, service=request_service))
     app.include_router(create_insurance_change_router(**common, service=request_service))
+    app.include_router(create_letters_router(**common, service=request_service))
+    app.include_router(create_medical_router(**common, service=request_service))
     app.include_router(create_requests_router(**common, require_admin=require_admin, service=request_service,
                                               business_timezone=settings.business_timezone))
     app.include_router(create_activities_router(**common, require_admin=require_admin))
@@ -404,6 +421,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(create_accounts_router(get_db=get_db, require_admin=require_admin, require_csrf=require_csrf))
     app.include_router(create_profile_router(get_db=get_db, get_session_any=get_session_any, require_csrf_any=require_csrf))
     app.include_router(create_settings_router(get_db=get_db, require_admin=require_admin, require_csrf=require_csrf))
+    app.include_router(create_permissions_router(get_db=get_db, require_admin=require_admin, require_csrf=require_csrf))
     app.include_router(create_automation_router(get_db=get_db, require_admin=require_admin, require_csrf=require_csrf,
                                                 session_factory=session_factory))
     app.include_router(create_reports_router(get_db=get_db, require_user=require_user, require_admin=require_admin))
@@ -475,7 +493,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         response.set_cookie(key=COOKIE_NAME, value=token, max_age=lifetime, httponly=True,
                             secure=settings.cookie_secure, samesite="lax", path="/")
-        return LoginResult(user=PublicUser.model_validate(user), redirect_to=home_for(user), csrf_token=csrf_token)
+        return LoginResult(user=public_user(user), redirect_to=home_for(user), csrf_token=csrf_token)
 
     @app.post("/api/v1/auth/register", response_model=PublicUser, status_code=201, dependencies=[Depends(require_csrf)])
     def register_account(payload: AccountCreate, request: Request, admin: User = Depends(require_admin),
@@ -507,7 +525,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             db.rollback()
             raise HTTPException(status_code=409, detail=t("account_exists"))
         db.refresh(user)
-        return user
+        return public_user(user)
 
     @app.post("/api/v1/auth/user/login", response_model=LoginResult)
     def user_login(payload: Credentials, request: Request, response: Response, db: Session = Depends(get_db)):
@@ -523,7 +541,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/me", response_model=PublicUser)
     def me(auth=Depends(get_session_any)):
-        return auth[1]
+        return public_user(auth[1])
 
     @app.get("/api/v1/auth/csrf")
     def get_csrf(auth=Depends(get_session_any)):

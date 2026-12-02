@@ -20,17 +20,20 @@ from sqlalchemy.orm import Session, aliased
 
 from . import workflow
 from .models import HRRequest, RequestEvent
-from .service import RequestService, category_label, is_overdue, status_label
+from .service import RequestService, category_label, is_overdue, status_label, visible_categories
+from .stats import request_stats
 
 try:
     from .. import business_calendar
     from ..database import User
     from ..documents import DocumentView, document_views
+    from ..permissions import effective_permissions
     from ..policies import get_policies
 except ImportError:  # started from inside backend/ (legacy layout)
     import business_calendar
     from database import User
     from documents import DocumentView, document_views
+    from permissions import effective_permissions
     from policies import get_policies
 
 
@@ -80,6 +83,8 @@ class EmployeeRequestDetail(RequestSummary):
     message: str
     details: dict[str, Any]
     can_cancel: bool
+    # HR asked for clarification: the employee can answer.
+    can_reply: bool = False
     can_attach: bool
     documents: list[DocumentView]
     timeline: list[TimelineEntry]
@@ -136,6 +141,11 @@ class TrackingIn(BaseModel):
     priority: Literal["low", "normal", "high", "urgent"] | None = None
     due_at: datetime | None = None
     clear_due: bool = False
+
+
+class EmployeeReplyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
 
 
 class CancelIn(BaseModel):
@@ -292,6 +302,7 @@ def create_requests_router(
                 workflow.allowed_transitions(entry.category, entry.status, by_employee=True)
             ),
             can_attach=entry.status not in workflow.FINAL_STATUSES,
+            can_reply=entry.status == workflow.AWAITING_CLARIFICATION,
             documents=document_views(db, request_id=entry.id, include_internal=False),
             timeline=_timeline(db, entry, for_employee=True),
         )
@@ -317,6 +328,22 @@ def create_requests_router(
             payload.message if payload else None,
             http_request,
         )
+        return my_request(request_id, employee, db)
+
+    @router.post(
+        "/api/v1/requests/{request_id}/reply",
+        response_model=EmployeeRequestDetail,
+        dependencies=[Depends(require_csrf)],
+    )
+    def reply_to_hr(
+        request_id: int,
+        payload: EmployeeReplyIn,
+        http_request: Request,
+        employee: User = Depends(require_user),
+        db: Session = Depends(get_db),
+    ):
+        entry = service.get_for_employee(db, request_id, employee)
+        service.employee_reply(db, entry, employee, payload.body, http_request)
         return my_request(request_id, employee, db)
 
     # ==================================================================
@@ -358,7 +385,7 @@ def create_requests_router(
         page_size: Annotated[int, Query(ge=1, le=100)] = 25,
     ):
         now = business_calendar.now()
-        conditions = view_conditions(db, view)
+        conditions = view_conditions(db, view) + [HRRequest.category.in_(visible_categories(admin))]
         if category:
             conditions.append(HRRequest.category == category)
         if status == "open":
@@ -415,103 +442,37 @@ def create_requests_router(
             page_size=page_size,
         )
 
-    @router.get(
-        "/api/v1/admin/requests/stats",
-        dependencies=[Depends(require_admin)],
-    )
-    def admin_request_stats(db: Session = Depends(get_db), days: Annotated[int, Query(ge=7, le=365)] = 30):
-        now = business_calendar.now()
-        by_status = dict(db.execute(select(HRRequest.status, func.count()).group_by(HRRequest.status)).all())
-        by_category = dict(
-            db.execute(select(HRRequest.category, func.count()).group_by(HRRequest.category)).all()
-        )
-        open_by_category = dict(
-            db.execute(
-                select(HRRequest.category, func.count())
-                .where(HRRequest.status.not_in(workflow.FINAL_STATUSES))
-                .group_by(HRRequest.category)
-            ).all()
-        )
-        overdue = db.scalar(
-            select(func.count()).select_from(HRRequest).where(
-                HRRequest.due_at.is_not(None),
-                HRRequest.due_at < now,
-                HRRequest.status.in_(workflow.AWAITING_HR),
-            )
-        ) or 0
-        unassigned_open = db.scalar(
-            select(func.count()).select_from(HRRequest).where(
-                HRRequest.assigned_to_id.is_(None),
-                HRRequest.status.not_in(workflow.FINAL_STATUSES),
-            )
-        ) or 0
-        average_seconds = db.scalar(
-            select(func.avg(HRRequest.completed_at - HRRequest.created_at)).where(
-                HRRequest.completed_at.is_not(None),
-                HRRequest.status != workflow.CANCELLED,
-                HRRequest.legacy_source.is_(None),
-            )
-        )
-        workload = [
-            {"id": uid, "name": name, "open": count}
-            for uid, name, count in db.execute(
-                select(User.id, User.name, func.count(HRRequest.id))
-                .join(HRRequest, HRRequest.assigned_to_id == User.id)
-                .where(HRRequest.status.not_in(workflow.FINAL_STATUSES))
-                .group_by(User.id, User.name)
-                .order_by(func.count(HRRequest.id).desc())
-            )
-        ]
-        # Daily submissions in the business timezone.
-        start_day = business_calendar.today() - timedelta(days=days - 1)
-        start_ts = _day_bounds(start_day, tz)[0]
-        trend = {(start_day + timedelta(days=i)).isoformat(): 0 for i in range(days)}
-        for (created_at,) in db.execute(
-            select(HRRequest.created_at).where(HRRequest.created_at >= start_ts)
-        ):
-            key = datetime.fromtimestamp(created_at, tz).date().isoformat()
-            if key in trend:
-                trend[key] += 1
-        total = sum(by_status.values())
-        final = sum(by_status.get(s, 0) for s in workflow.FINAL_STATUSES)
-        return {
-            "total": total,
-            "open": total - final,
-            "pending": by_status.get(workflow.PENDING, 0),
-            "under_review": by_status.get(workflow.UNDER_REVIEW, 0),
-            "completed": final,
-            "overdue": overdue,
-            "unassigned_open": unassigned_open,
-            "average_processing_hours": round(average_seconds / 3600, 1) if average_seconds else None,
-            "by_status": by_status,
-            "by_category": by_category,
-            "open_by_category": open_by_category,
-            "workload": workload,
-            "trend": [{"date": d, "count": c} for d, c in trend.items()],
-            "timezone": business_timezone,
-        }
+    @router.get("/api/v1/admin/requests/stats")
+    def admin_request_stats(
+        admin: User = Depends(require_admin),
+        db: Session = Depends(get_db),
+        days: Annotated[int, Query(ge=7, le=365)] = 30,
+    ):
+        return {**request_stats(db, visible_categories(admin), days), "timezone": business_timezone}
 
     @router.get(
         "/api/v1/admin/staff",
         response_model=list[PersonRef],
         dependencies=[Depends(require_admin)],
     )
-    def hr_staff(db: Session = Depends(get_db)):
-        return [
-            PersonRef(id=u.id, name=u.name)
-            for u in db.scalars(
-                select(User).where(User.role == "admin", User.active.is_(True)).order_by(User.name)
-            )
-        ]
+    def hr_staff(
+        db: Session = Depends(get_db),
+        category: Annotated[str | None, Query(max_length=30)] = None,
+    ):
+        """HR staff; with ``category``, only those allowed to handle it (assignment list)."""
+        staff = db.scalars(select(User).where(User.role == "admin", User.active.is_(True)).order_by(User.name))
+        if category in workflow.CATEGORIES:
+            permission = workflow.CATEGORIES[category].permission
+            staff = [u for u in staff if permission in effective_permissions(u)]
+        return [PersonRef(id=u.id, name=u.name) for u in staff]
 
-    @router.get(
-        "/api/v1/admin/requests/meta",
-        dependencies=[Depends(require_admin)],
-    )
-    def request_meta():
+    @router.get("/api/v1/admin/requests/meta")
+    def request_meta(admin: User = Depends(require_admin)):
+        visible = visible_categories(admin)
         return {
             "categories": [
-                {"key": c.key, "label": category_label(c.key), "flow": c.flow} for c in workflow.CATEGORIES.values()
+                {"key": c.key, "label": category_label(c.key), "flow": c.flow}
+                for c in workflow.CATEGORIES.values() if c.key in visible
             ],
             "statuses": {s: status_label(s) for s in workflow.STATUS_LABELS},
             "priorities": list(workflow.PRIORITIES),
@@ -541,8 +502,8 @@ def create_requests_router(
         response_model=AdminRequestDetail,
         dependencies=[Depends(require_admin)],
     )
-    def admin_request(request_id: int, db: Session = Depends(get_db)):
-        return admin_detail(db, service.get_for_admin(db, request_id))
+    def admin_request(request_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+        return admin_detail(db, service.get_for_admin(db, request_id, admin))
 
     @router.post(
         "/api/v1/admin/requests/{request_id}/transition",
@@ -556,7 +517,7 @@ def create_requests_router(
         admin: User = Depends(require_admin),
         db: Session = Depends(get_db),
     ):
-        entry = service.get_for_admin(db, request_id)
+        entry = service.get_for_admin(db, request_id, admin)
         service.transition(db, entry, admin, payload.to_status, payload.message, http_request)
         return admin_detail(db, entry)
 
@@ -573,7 +534,7 @@ def create_requests_router(
         admin: User = Depends(require_admin),
         db: Session = Depends(get_db),
     ):
-        entry = service.get_for_admin(db, request_id)
+        entry = service.get_for_admin(db, request_id, admin)
         service.add_message(db, entry, admin, payload.body, internal=payload.internal, http_request=http_request)
         return admin_detail(db, entry)
 
@@ -589,7 +550,7 @@ def create_requests_router(
         admin: User = Depends(require_admin),
         db: Session = Depends(get_db),
     ):
-        entry = service.get_for_admin(db, request_id)
+        entry = service.get_for_admin(db, request_id, admin)
         service.assign(db, entry, admin, payload.assignee_id, http_request)
         return admin_detail(db, entry)
 
@@ -605,7 +566,7 @@ def create_requests_router(
         admin: User = Depends(require_admin),
         db: Session = Depends(get_db),
     ):
-        entry = service.get_for_admin(db, request_id)
+        entry = service.get_for_admin(db, request_id, admin)
         due_at = None
         if payload.due_at is not None:
             value = payload.due_at

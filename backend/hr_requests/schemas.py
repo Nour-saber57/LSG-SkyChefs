@@ -23,7 +23,7 @@ class RequestSubmitted(BaseModel):
 
 
 def submitted(entry: HRRequest, confirmation: str | None = None) -> RequestSubmitted:
-    confirmation = t(f"submitted.{entry.category}")
+    confirmation = confirmation or t(f"submitted.{entry.category}")
     return RequestSubmitted(
         id=entry.id,
         reference=entry.reference,
