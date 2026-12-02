@@ -56,7 +56,10 @@ export async function render({ main, me }) {
       const actions = el("div", { class: "form-actions" },
         c.allowed_transitions.map((to) => el("button", { type: "button",
           class: `btn ${to === "closed" ? "btn-secondary" : to === "awaiting_clarification" ? "btn-secondary" : "btn-primary"}`,
-          text: t(`complaints.actions.${to}`), onclick: async () => {
+          // Going back to review from "resolved" reopens it; from "awaiting clarification" it resumes.
+          text: to === "under_review" && c.status === "resolved" ? t("admin.actions.reopen")
+            : to === "under_review" && c.status === "awaiting_clarification" ? t("admin.actions.resume") : t(`complaints.actions.${to}`),
+          onclick: async () => {
             const body = message.value.trim();
             if (MESSAGE_REQUIRED.has(to) && !body) { fill(feedback, alertBox(t(`complaints.need.${to}`), "error")); message.focus(); return; }
             if (["resolved", "closed"].includes(to) && !(await confirmDialog({ title: t(`complaints.actions.${to}`),

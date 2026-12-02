@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 try:
-    from . import business_calendar
+    from . import business_calendar, complaints, contracts, disciplinary
     from .audit import AuditLog
     from .courses.activities import Activity, ActivityDepartment, ActivityRecipient
     from .courses.audience import visible_condition
@@ -27,6 +27,9 @@ try:
     from .permissions import audit_visibility, effective_permissions
 except ImportError:  # started from inside backend/ (legacy layout)
     import business_calendar
+    import complaints
+    import contracts
+    import disciplinary
     from audit import AuditLog
     from courses.activities import Activity, ActivityDepartment, ActivityRecipient
     from courses.audience import visible_condition
@@ -95,6 +98,12 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
                           "inactive": employees.get(False, 0)},
             "requests": requests,
             "permissions": sorted(granted),
+            # Employee-affairs work, only for the areas this account holds.
+            "cases": {
+                **({"complaints": complaints.open_counts(db, admin)} if "complaints" in granted else {}),
+                **({"disciplinary": disciplinary.open_counts(db)} if "disciplinary" in granted else {}),
+                **({"contracts": contracts.open_counts(db)} if "contracts" in granted else {}),
+            },
             "courses": {"upcoming": len(courses), **totals, "items": course_rows[:8]},
             "recent_actions": [
                 {"action": a.action, "actor_name": name, "reference": (a.details or {}).get("reference"),
@@ -166,10 +175,20 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
                                    .where(*conditions, HRRequest.completed_at.is_not(None),
                                           HRRequest.status != workflow.CANCELLED, HRRequest.legacy_source.is_(None))
                                    .group_by(HRRequest.category)).all())
+        # HR's part ends at its decision (for documents: "ready for collection"),
+        # so time spent waiting for the employee to collect is not "late".
+        hr_finished = func.coalesce(HRRequest.decided_at, HRRequest.completed_at)
         late = dict(db.execute(select(HRRequest.category, func.count()).where(*conditions, HRRequest.due_at.is_not(None), or_(
-            (HRRequest.completed_at.is_not(None)) & (HRRequest.completed_at > HRRequest.due_at),
+            (HRRequest.completed_at.is_not(None)) & (hr_finished > HRRequest.due_at),
             (HRRequest.status.in_(workflow.AWAITING_HR)) & (HRRequest.due_at < now)))
             .group_by(HRRequest.category)).all())
+        closed_with_target = (*conditions, HRRequest.completed_at.is_not(None), HRRequest.status != workflow.CANCELLED,
+                              HRRequest.legacy_source.is_(None), HRRequest.due_at.is_not(None))
+        targeted = dict(db.execute(select(HRRequest.category, func.count()).where(*closed_with_target)
+                                   .group_by(HRRequest.category)).all())
+        on_time = dict(db.execute(select(HRRequest.category, func.count())
+                                  .where(*closed_with_target, hr_finished <= HRRequest.due_at)
+                                  .group_by(HRRequest.category)).all())
         decider = aliased(User)
         decisions = [{"name": n, "count": c} for n, c in db.execute(
             select(decider.name, func.count()).join(HRRequest, HRRequest.decided_by_id == decider.id)
@@ -179,7 +198,10 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
                 {"category": key, "label": t(f"category.{key}"), "by_status": rows.get(key, {}),
                  "total": sum(rows.get(key, {}).values()),
                  "average_processing_hours": round(averages[key] / 3600, 1) if averages.get(key) else None,
-                 "late": late.get(key, 0)}
+                 "late": late.get(key, 0),
+                 "closed_with_target": targeted.get(key, 0),
+                 "closed_within_target": on_time.get(key, 0),
+                 "within_target_percent": round(on_time.get(key, 0) * 100 / targeted[key]) if targeted.get(key) else None}
                 for key in workflow.CATEGORIES if key in visible
             ],
             "decisions_by_admin": decisions,
@@ -202,12 +224,17 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(["الرقم المرجعي", "نوع الطلب", "الحالة", "رقم الموظف", "اسم الموظف", "القسم",
-                         "تاريخ التقديم", "الموعد المستهدف", "تاريخ الإغلاق", "المسؤول المكلف", "صاحب القرار"])
+                         "تاريخ التقديم", "الموعد المستهدف", "تاريخ الإغلاق", "المسؤول المكلف", "صاحب القرار",
+                         # Appended (existing column positions unchanged).
+                         "تاريخ القرار", "ضمن الموعد المستهدف"])
         for entry, employee, department, assignee, decider in rows:
+            finished = entry.decided_at or entry.completed_at
+            within = "" if not (entry.due_at and entry.completed_at and entry.status != workflow.CANCELLED) \
+                else t("csv.yes") if finished <= entry.due_at else t("csv.no")
             writer.writerow([_csv_safe(v) for v in (
                 entry.reference, t(f"category.{entry.category}"), t(f"status.{entry.status}"), employee.identity,
                 employee.name, department, fmt(entry.created_at), fmt(entry.due_at), fmt(entry.completed_at),
-                assignee, decider)])
+                assignee, decider, fmt(entry.decided_at), within)])
         # BOM so Excel opens the Arabic text correctly.
         return Response("﻿" + buffer.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="hr-requests.csv"'})

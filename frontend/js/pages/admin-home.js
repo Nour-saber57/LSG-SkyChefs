@@ -10,8 +10,9 @@ import { countUp, el, emptyState, formatDateTime, formatDay, formatNumber, get, 
 import { barList, columnChart, segmentBar } from "../charts.js";
 import { label, t } from "../i18n.js";
 
-const CATEGORIES = ["salary", "hr_letter", "holiday", "insurance", "insurance_change"];
 const DAY = 86400000;
+// Permissions that give access to the request inbox (permissions.REQUEST_PERMISSIONS).
+const REQUEST_PERMISSIONS = ["requests", "insurance", "medical"];
 
 function greeting(name) {
   const hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hour12: false, timeZone: "Africa/Cairo" }).format(new Date()));
@@ -38,17 +39,48 @@ function card(title, hint, action, ...body) {
     body);
 }
 
+// Employee-affairs files (complaints, disciplinary notices, contract renewals)
+// for the areas this account holds; absent areas are simply not shown.
+function casesCard(cases) {
+  const tiles = [];
+  if (cases.complaints) tiles.push(kpi(t("dashboard.complaintsOpen"), cases.complaints.open, { href: "/admin/complaints", iconName: "shield",
+    hint: t("dashboard.complaintsNew", { count: formatNumber(cases.complaints.new), unassigned: formatNumber(cases.complaints.unassigned) }) }));
+  if (cases.disciplinary) tiles.push(kpi(t("dashboard.disciplinaryOpen"), cases.disciplinary.open, { href: "/admin/disciplinary", iconName: "file", tone: "calm",
+    hint: t("dashboard.disciplinaryDraft", { count: formatNumber(cases.disciplinary.draft) }) }));
+  if (cases.contracts) tiles.push(kpi(t("dashboard.contractsOpen"), cases.contracts.open, { href: "/admin/contracts", iconName: "calendar", tone: "calm",
+    hint: t("dashboard.contractsExpiring", { count: formatNumber(cases.contracts.expiring_30) }) }));
+  return tiles.length ? card(t("dashboard.cases"), t("dashboard.casesHint"), null, el("div", { class: "kpis" }, tiles)) : null;
+}
+
+// HR accounts without the request inbox (e.g. complaints or access
+// administration only) get a short page with the areas they can open.
+function limitedHome(main, me, d) {
+  const areas = [...document.querySelectorAll("#sidebar a[href^='/admin/']")]
+    .filter((a) => !a.getAttribute("href").startsWith("/admin/dashboard") && !a.getAttribute("href").startsWith("/admin/notifications"));
+  main.replaceChildren(
+    el("section", { class: "hero" }, el("div", { class: "hero-grid" }, el("div", {},
+      el("p", { class: "hero-eyebrow", text: today() }),
+      el("h1", { text: greeting(me.name) }),
+      el("p", { text: t("dashboard.limitedHint") })))),
+    casesCard(d.cases),
+    areas.length ? card(t("dashboard.yourAreas"), null, null, el("ul", { class: "rows" }, areas.map((a) => el("li", {},
+      el("div", { class: "row-main" }, el("a", { class: "row-title", href: a.getAttribute("href"), text: a.textContent.trim() })))))) : null);
+}
+
 export async function render({ main, me }) {
+  const inbox = (me.permissions || []).some((p) => REQUEST_PERMISSIONS.includes(p));
   const [d, queue] = await Promise.all([
     get("/api/v1/admin/dashboard"),
-    get("/api/v1/admin/requests?status=open&sort=due&page_size=30"),
+    inbox ? get("/api/v1/admin/requests?status=open&sort=due&page_size=30") : Promise.resolve(null),
   ]);
+  document.title = `${t("dashboard.title")} | ${t("app.company")}`;
+  if (!inbox) { limitedHome(main, me, d); return; }
   // Work HR still owes comes first (already in deadline order), then the rest.
   const firstUp = [...queue.items.filter((q) => AWAITING_HR.has(q.status)), ...queue.items.filter((q) => !AWAITING_HR.has(q.status))].slice(0, 5);
   const r = d.requests;
   const s = r.by_status;
-  const closing = (s.responded || 0) + (s.approved || 0);
-  document.title = `${t("dashboard.title")} | ${t("app.company")}`;
+  const closing = (s.responded || 0) + (s.approved || 0) + (s.ready_for_collection || 0);
+  const training = d.permissions.includes("training");
 
   const hero = el("section", { class: "hero" },
     el("div", { class: "hero-grid" },
@@ -60,13 +92,17 @@ export async function render({ main, me }) {
           : t("dashboard.heroCalm") }),
         el("div", { class: "hero-actions" },
           el("a", { class: "btn btn-gold", href: "/admin/requests", text: t("dashboard.heroCta") }),
-          el("a", { class: "btn btn-glass", href: "/admin/reports", text: t("dashboard.heroReports") }))),
+          d.permissions.includes("reports") ? el("a", { class: "btn btn-glass", href: "/admin/reports", text: t("dashboard.heroReports") }) : null)),
       el("div", { class: "hero-figure" }, el("strong", {}, countUp(r.open)), el("span", { text: t("dashboard.heroFigure") }))));
 
   const tiles = el("div", { class: "kpis" },
     kpi(t("dashboard.newRequests"), r.new_today, { href: "/admin/requests", iconName: "spark", hint: t("dashboard.newTodayHint"), tone: "calm" }),
     kpi(t("dashboard.overdue"), r.overdue, { href: "/admin/requests?overdue=1", iconName: "alert", attention: true, hint: t("dashboard.overdueHint2") }),
     kpi(t("dashboard.unassigned"), r.unassigned_open, { href: "/admin/requests?assigned=unassigned", iconName: "userPlus", hint: t("dashboard.unassignedHint") }),
+    kpi(t("dashboard.withinTarget"), r.within_target_percent, { iconName: "check", tone: "calm",
+      hint: r.closed_with_target ? t("dashboard.withinTargetHint", { on: formatNumber(r.closed_within_target), total: formatNumber(r.closed_with_target) })
+        : t("dashboard.withinTargetNone"),
+      format: (v) => (v === null || v === undefined ? "—" : `${formatNumber(v)}%`) }),
     kpi(t("dashboard.avgTime"), r.average_processing_hours, { iconName: "clock", hint: t("dashboard.avgHint2"),
       format: (v) => (v === null || v === undefined ? "—" : t("dashboard.hours", { value: formatNumber(v) })) }));
 
@@ -93,7 +129,7 @@ export async function render({ main, me }) {
       : emptyState(t("dashboard.allClear")));
 
   const serviceCard = card(t("dashboard.byCategory"), t("dashboard.byServiceHint"), null,
-    barList(CATEGORIES.map((c) => ({ label: t(`category.${c}`), value: r.open_by_category[c] || 0, href: `/admin/requests?category=${c}` })),
+    barList(r.categories.map((c) => ({ label: t(`category.${c}`), value: r.open_by_category[c] || 0, href: `/admin/requests?category=${c}` })),
       { caption: t("dashboard.byCategory") }));
 
   const trendCard = card(t("dashboard.trend"), t("dashboard.trendHint"), null,
@@ -134,7 +170,8 @@ export async function render({ main, me }) {
     tiles,
     journey,
     el("div", { class: "grid-main" }, queueCard, serviceCard),
+    casesCard(d.cases),
     trendCard,
-    el("div", { class: "grid-2" }, coursesCard, workloadCard),
+    training ? el("div", { class: "grid-2" }, coursesCard, workloadCard) : workloadCard,
     activity);
 }

@@ -81,6 +81,13 @@ Short = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
 Notes = Annotated[str, StringConstraints(strip_whitespace=True, max_length=3000)]
 
 
+def open_counts(db: Session) -> dict:
+    """Dashboard figures: notices not yet collected or cancelled."""
+    by_status = dict(db.execute(select(DisciplinaryNotice.status, func.count())
+                                .where(DisciplinaryNotice.status.not_in(FINAL)).group_by(DisciplinaryNotice.status)).all())
+    return {"open": sum(by_status.values()), "draft": by_status.get(DRAFT, 0)}
+
+
 class CreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     employee_id: int

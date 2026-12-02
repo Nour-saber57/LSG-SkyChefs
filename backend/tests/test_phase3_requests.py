@@ -2,6 +2,8 @@
 embassy letter, insurance letter, job title letter, medical certificate).
 Synthetic data only."""
 
+import csv
+import io
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -359,3 +361,32 @@ def test_employee_cannot_reach_admin_or_others_requests(portal):
     docs = emp1.get(f"/api/v1/requests/{request_id}").json()["documents"]
     assert emp1.get(docs[0]["download_url"]).status_code == 200
     assert emp2.get(docs[0]["download_url"]).status_code == 404
+
+
+def test_within_target_counts_hr_decision_not_collection(portal):
+    """A document marked ready before its deadline is on time even if the
+    employee collects it after the deadline (synthetic data)."""
+    employee = portal.login("emp.one@example.com")
+    hr = portal.login("hr.admin@example.com")
+    request_id = employee.post("/api/v1/hr/services/salary-certificate/requests", json={"purpose": "bank"}).json()["id"]
+    for to in ("under_review", "ready_for_collection", "collected"):
+        assert hr.post(f"/api/v1/admin/requests/{request_id}/transition", json={"to_status": to}).status_code == 200
+    with portal.factory() as db:
+        entry = db.get(HRRequest, request_id)
+        # Ready one hour before the deadline, collected two days after it.
+        entry.decided_at = entry.due_at - 3600
+        entry.completed_at = entry.due_at + 2 * 86400
+        db.commit()
+    stats = hr.get("/api/v1/admin/dashboard").json()["requests"]
+    assert stats["closed_with_target"] == 1 and stats["within_target_percent"] == 100
+    row = next(c for c in hr.get("/api/v1/admin/reports/requests").json()["categories"] if c["category"] == "salary_certificate")
+    assert row["late"] == 0 and row["within_target_percent"] == 100
+    rows = list(csv.reader(io.StringIO(hr.get("/api/v1/admin/reports/requests.csv").content.decode("utf-8-sig"))))
+    assert rows[0][-1] == "ضمن الموعد المستهدف" and rows[1][-1] == "نعم"
+
+
+def test_dashboard_case_counts_follow_permissions(portal):
+    hr = portal.login("hr.admin@example.com")
+    cases = hr.get("/api/v1/admin/dashboard").json()["cases"]
+    # Standard HR: contracts yes; complaints and disciplinary are sensitive.
+    assert set(cases) == {"contracts"}

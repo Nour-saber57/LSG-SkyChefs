@@ -99,6 +99,14 @@ def handlers(db: Session, case: Complaint) -> list[int]:
 Text5000 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 
 
+def open_counts(db: Session, user: User) -> dict:
+    """Dashboard figures for a complaints holder: only complaints they may handle."""
+    cases = [c for c in db.scalars(select(Complaint).where(Complaint.status != CLOSED)) if may_handle(c, user)]
+    return {"open": len(cases),
+            "new": sum(1 for c in cases if c.status == SUBMITTED),
+            "unassigned": sum(1 for c in cases if c.assigned_to_id is None)}
+
+
 class TransitionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     to_status: Literal["under_review", "awaiting_clarification", "under_investigation", "resolved", "closed"]

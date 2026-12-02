@@ -35,9 +35,12 @@ def request_stats(db: Session, categories: list[str], days: int = 30) -> dict:
     finished = (HRRequest.completed_at.is_not(None), HRRequest.status != workflow.CANCELLED,
                 HRRequest.legacy_source.is_(None))
     average = db.scalar(select(func.avg(HRRequest.completed_at - HRRequest.created_at)).where(scope, *finished))
-    # Within target: closed requests that had a deadline and were closed by it.
+    # Within target: closed requests that had a deadline and where HR finished
+    # its part by it. HR's part ends at its decision (for documents: "ready for
+    # collection"), so the time an employee takes to collect is not counted.
+    hr_finished = func.coalesce(HRRequest.decided_at, HRRequest.completed_at)
     with_target = count(*finished, HRRequest.due_at.is_not(None))
-    on_time = count(*finished, HRRequest.due_at.is_not(None), HRRequest.completed_at <= HRRequest.due_at)
+    on_time = count(*finished, HRRequest.due_at.is_not(None), hr_finished <= HRRequest.due_at)
     workload = [{"id": i, "name": n, "open": c} for i, n, c in db.execute(
         select(User.id, User.name, func.count(HRRequest.id)).join(HRRequest, HRRequest.assigned_to_id == User.id)
         .where(scope, open_).group_by(User.id, User.name).order_by(func.count(HRRequest.id).desc()))]

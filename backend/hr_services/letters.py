@@ -71,7 +71,8 @@ def create_letters_router(get_db, require_user, require_csrf, service) -> APIRou
     def salary_certificate(payload: SalaryCertificateCreate, http_request: Request,
                            employee: User = Depends(require_user), db: Session = Depends(get_db)):
         details = {"purpose": payload.purpose} if payload.purpose else {}
-        entry = service.submit(db, employee, "salary_certificate", payload.purpose, details=details,
+        # The purpose is kept as a detail only (shown once, labelled).
+        entry = service.submit(db, employee, "salary_certificate", "", details=details,
                                http_request=http_request)
         return done(db, entry)
 

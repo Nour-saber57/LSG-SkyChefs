@@ -100,6 +100,15 @@ def employee_status(case: ContractRenewal) -> str:
 Message = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 
 
+def open_counts(db: Session) -> dict:
+    """Dashboard figures: open renewal cases and those ending within 30 days."""
+    open_ = ContractRenewal.status.not_in(FINAL)
+    return {"open": db.scalar(select(func.count()).select_from(ContractRenewal).where(open_)) or 0,
+            "expiring_30": db.scalar(select(func.count()).select_from(ContractRenewal).where(
+                open_, ContractRenewal.contract_end_date.is_not(None),
+                ContractRenewal.contract_end_date <= business_calendar.today() + timedelta(days=30))) or 0}
+
+
 class CreateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     employee_ids: list[int] = Field(min_length=1, max_length=500)

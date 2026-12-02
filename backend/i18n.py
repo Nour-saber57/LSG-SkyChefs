@@ -239,6 +239,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "csv.comment": "تعليق",
         "csv.reference": "الرقم المرجعي",
         "csv.status": "الحالة",
+        "csv.yes": "نعم",
+        "csv.no": "لا",
         "csv.created_at": "تاريخ الإنشاء",
         "csv.contract_end": "تاريخ انتهاء العقد",
         "n.activity_reminder.title": "تذكير: «{title}» يبدأ خلال {days} يوم",

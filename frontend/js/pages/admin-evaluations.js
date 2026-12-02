@@ -46,7 +46,7 @@ export async function render({ main }) {
     const draw = async (notice) => {
       const [course, survey] = await Promise.all([get(`/api/v1/admin/courses/${courseId}`), get(`/api/v1/admin/courses/${courseId}/survey`)]);
       panel.setHead(course.title, el("span", { class: `badge survey-${survey.state}`, text: t(`evaluations.states.${survey.state}`) }),
-        formatDay(course.start_date), t("evaluations.eligibleCount", { count: survey.eligible }));
+        `${formatDay(course.start_date)} · ${t("evaluations.eligibleCount", { count: survey.eligible })}`);
       const feedback = el("div", { "aria-live": "polite" }, notice ? alertBox(notice, "success") : null);
       const parts = [feedback, alertBox(t("evaluations.attendanceNote"), "info"), editor(course, survey, draw, feedback)];
       if (survey.exists && survey.published) parts.push(await results(courseId));
