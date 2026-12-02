@@ -3,6 +3,21 @@
 Only results that were actually executed are listed. Update this file after each test run that
 accompanies a change.
 
+## 2026-12-02 — Phase 3 business requirements (branch `claude/confident-turing-fdeaog`)
+
+Details: docs/PHASE3_TEST_REPORT.md.
+
+| Suite | Command | Result |
+|---|---|---|
+| Backend, SQLite | `python -m pytest backend/tests -q` | **130 passed** (92.6 s) |
+| Backend, PostgreSQL 16 | `TEST_POSTGRES_URL=… python -m pytest backend/tests -q` | **128 passed, 2 skipped** (SQLite-only migration tests) (136.4 s) |
+| Migration 0005 round trip | `test_phase3_migration_downgrades_and_upgrades_again` | passed on SQLite and PostgreSQL |
+| Browser, Phase 3 | `node e2e/phase3.e2e.js` | **18/18 checks passed** |
+| Browser, existing flow | `node e2e/request_flow.e2e.js` | **13/13 checks passed** |
+| Visual review | screenshots of all new screens, desktop and 390 px | Checked by eye; defects found and fixed are listed in docs/PHASE3_TEST_REPORT.md |
+
+Not run: axe-core scan, email/SMS delivery (no provider), load test, browsers other than Chromium.
+
 ## 2026-12-02 — brand redesign of dashboards (branch `claude/confident-turing-fdeaog`)
 
 | Suite | Command | Result |

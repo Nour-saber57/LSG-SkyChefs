@@ -3,6 +3,28 @@
 All notable changes. Dates are merge dates to `main`. Database migrations are listed explicitly.
 
 ## Unreleased
+* **Phase 3 — business requirements** (docs/PHASE3_IMPLEMENTATION_REPORT.md).
+  * New services: salary certificate, embassy letter, insurance letter, job title letter and medical
+    certificate.
+  * Statuses awaiting clarification, ready for collection and collected; employees can reply to HR's
+    questions.
+  * Hour-based processing targets (unit per service); HR-editable message templates with the
+    approved Arabic texts.
+  * Course evaluations, contract renewals, disciplinary notices and complaints.
+  * Notices to employees when an activity is changed or cancelled.
+  * Granular HR permissions: sensitive ones by explicit grant only (docs/SECURITY_PERMISSIONS.md).
+  * Private notifications for confidential records.
+  * Permission-aware dashboard; within-target % on the dashboard, in reports and in the CSV (columns
+    appended at the end).
+  * **Migration 0005** (additive): `users.permissions`; `documents.owner_type` and
+    `documents.owner_id`; tables `course_surveys`, `survey_responses`, `contract_renewals`,
+    `disciplinary_notices`, `complaints` and `case_events`.
+* Fixed:
+  * saved public holidays and other pre-filled text boxes showed as empty, and saving Settings erased
+    the holidays (pre-existing);
+  * the Settings page scrolled sideways on phones.
+* New browser test `e2e/phase3.e2e.js` with shared `e2e/harness.js`; screenshots now wait for
+  animations to finish.
 * Brand redesign of the signed-in interface in the logo colours (navy and gold); sign-in page unchanged.
   New HR dashboard that reads top to bottom (hero summary, attention tiles, request journey, deadline
   queue with late/due chips, open work per service, 30-day trend chart, course participation, workload)

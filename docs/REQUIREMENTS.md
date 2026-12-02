@@ -4,7 +4,7 @@ Status key: **Confirmed** = stated by the client · **Provisional** = developmen
 assumption, configurable, awaiting official company input · **Open** = not
 decided; nothing is built on it.
 
-Last updated: 2026-11-28 (client answers received the same day).
+Last updated: 2026-12-02 (Phase 3 brief added as section I).
 
 ## A. Accounts and identity
 
@@ -108,3 +108,26 @@ national ID itself is **never stored** by the platform.
 Open. Nothing is built. No investigation data model, page or API exists, so
 nothing can be exposed. A proposed design is in SYSTEM_ARCHITECTURE.md §9 for
 discussion once the procedure is known.
+
+## I. Phase 3 business requirements (brief received 2026-12-02)
+
+Confirmed items are what the brief states. Values the brief does not fix are **Provisional** and listed
+in docs/OPEN_QUESTIONS.md (P3-xx). Implementation: docs/PHASE3_IMPLEMENTATION_REPORT.md.
+
+| ID | Requirement | Status |
+|---|---|---|
+| I1 | Salary certificate: 48 h target; acknowledgement «تم استلام طلب مفردات المرتب بنجاح، وسيتم التعامل مع الطلب خلال 48 ساعة وفقًا لسياسة العمل المعتمدة.»; HR attaches, marks ready (never automatic), notifies «تم تجهيز مفردات المرتب الخاصة بك، يرجى التوجه إلى قسم الموارد البشرية للاستلام.», records collection | Confirmed · implemented. Hour unit provisional (P3-01) |
+| I2 | Embassy letter: appointment date and time, attachments, 48 h, clarification, approve/reject, ready, collection | Confirmed · implemented |
+| I3 | Holiday request: verify only; no balances invented | Confirmed · verified unchanged |
+| I4 | Insurance letter: employee number from the account, 48 h, ready, collection | Confirmed · implemented |
+| I5 | Job title letter: one button, no text, no duplicates, 48 h; the real job title is never changed | Confirmed · implemented |
+| I6 | Activities: notify on edit and cancellation | Confirmed · implemented (material fields: title, dates, place) |
+| I7 | Medical certificate: attachment required, 24 h, acknowledgement «تم استلام الشهادة المرضية بنجاح، وسيتم مراجعتها خلال 24 ساعة وفقًا لسياسة العمل المعتمدة.», restricted, audited, no medical details in notifications, no automatic approval or payroll effect | Confirmed · implemented. Weekend submission provisional (P3-02) |
+| I8 | Contract renewal: select employees, notice, status; acknowledgement ≠ signature; no automatic renewal or termination | Confirmed · implemented. Outcome visibility provisional (P3-05) |
+| I9 | Course evaluations: HR configuration, open/close dates, publish, statistics, export, five-point scale, no duplicates, acceptance ≠ attendance, no false anonymity promise | Confirmed · implemented. Defaults provisional (P3-04) |
+| I10 | Disciplinary notice: fixed private text «يرجى التوجه إلى قسم الموارد البشرية لاستلام المستند الخاص بك.», collection recorded, optional acknowledgement, dedicated permission, no automatic penalties | Confirmed · implemented |
+| I11 | Complaints: submitted → under review → awaiting clarification → under investigation → resolved → closed; the person concerned cannot handle it; no anonymity promise | Confirmed · implemented. Procedure provisional (P3-08, Q-07) |
+| I12 | Overdue handling, configurable deadline units, idempotent automation, Africa/Cairo time; email/SMS not claimed | Confirmed · implemented. Employee overdue notice off (P3-11) |
+| I13 | Granular HR permissions; restrictive defaults for sensitive data | Confirmed · implemented (docs/SECURITY_PERMISSIONS.md) |
+| I14 | Reports with within-target %; CSV injection protection | Confirmed · implemented. Within-target is measured at HR's decision, not the employee's collection |
+| I15 | Synthetic test data only; no real medical, national ID, salary or disciplinary data in fixtures | Confirmed · followed (all fixtures synthetic) |

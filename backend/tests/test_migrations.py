@@ -142,3 +142,43 @@ def test_schema_document_is_current():
     from backend.schema_report import render
 
     assert (REPOSITORY_DIR / "docs" / "DATABASE_SCHEMA.md").read_text(encoding="utf-8") == render()
+
+
+def test_phase3_migration_downgrades_and_upgrades_again(tmp_path):
+    """0005 can be rolled back to 0004 and re-applied; earlier data survives.
+    Runs on SQLite, and on PostgreSQL when TEST_POSTGRES_URL is set."""
+    from alembic import command
+    from sqlalchemy import text
+
+    from backend import migrate
+    from backend.config import resolve_database_url
+    from backend.tests import conftest
+
+    url = conftest._postgres_database() if conftest.POSTGRES else f"sqlite:///{tmp_path / 'roundtrip.db'}"
+    engine = create_engine(resolve_database_url(url))
+    try:
+        migrate.run_migrations(engine, backup=False)
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO users (identity, name, role, password_hash, active, permissions) "
+                                    "VALUES ('rt.user', 'Synthetic', 'admin', 'x', :active, NULL)"), {"active": True})
+
+        def run(action, target):
+            config = migrate._alembic_config()
+            with engine.begin() as connection:
+                config.attributes["connection"] = connection
+                action(config, target)
+
+        run(command.downgrade, "0004")
+        tables = set(inspect(engine).get_table_names())
+        assert not tables & {"complaints", "disciplinary_notices", "contract_renewals", "course_surveys",
+                             "survey_responses", "case_events"}
+        assert "permissions" not in {c["name"] for c in inspect(engine).get_columns("users")}
+        assert migrate.revisions(engine)[0] == "0004"
+
+        run(command.upgrade, "head")
+        assert {"complaints", "case_events"} <= set(inspect(engine).get_table_names())
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT name FROM users WHERE identity = 'rt.user'")).scalar() == "Synthetic"
+        assert migrate.revisions(engine)[0] == migrate.revisions(engine)[1]
+    finally:
+        engine.dispose()

@@ -35,3 +35,24 @@ can proceed, a safe and reversible default is noted. Confirmed answers move to d
 | Q-16 | Language | English required at launch or later? | No | F-14 |
 | Q-17 | Investigations | Procedure, investigators, access, evidence, retention, legal steps? | Yes (whole module) | Not built |
 | Q-18 | KPIs | Baseline measurements for administrative time and satisfaction before go-live? | No | KPI reporting |
+
+## Phase 3 — provisional choices awaiting confirmation
+
+Built with a safe, reversible default. Each one can be changed in *Settings* or with a small code
+change; none of them is company policy until HR confirms it.
+
+| ID | Question | Default until answered | Where to change |
+|---|---|---|---|
+| P3-01 | Do "48 hours" / "24 hours" mean elapsed hours, or hours on working days? | Working hours: every hour of a working day counts, weekends and public holidays do not (Africa/Cairo). Office hours are not modelled: 48 h from Thursday 10:00 ends Monday 10:00 | Settings → service targets (unit per service) |
+| P3-02 | May a medical certificate be submitted on a weekend or public holiday? | Yes (an employee can fall ill any day); its deadline starts on the next working day | `workflow.py` `always_open` |
+| P3-03 | Should the deadline pause while HR waits for the employee's clarification? | No pause; HR can move the deadline by hand | Not configurable yet |
+| P3-04 | Survey defaults: questions, window, who may answer, whether results show names | Five 1–5 questions + one comment; opens on the course's last day for 7 days; employees who accepted the course (acceptance is not proof of attendance); results identified, with an "aggregate" option that hides names in screens and exports but is not full anonymity | Per survey in *Course evaluations* |
+| P3-05 | What does the employee see as the outcome of a contract renewal? | Only "closed"; HR communicates renewed / not renewed in person | `contracts.employee_status` |
+| P3-06 | Contract expiry reminders: wanted, and how many days before? | Off | Settings → contract reminders |
+| P3-07 | May employees acknowledge disciplinary notices in the portal? | Yes ("I have seen it", not acceptance) | Settings |
+| P3-08 | Complaints: who handles them, escalation, anonymity (see Q-07) | Holders of the `complaints` permission, minus the people concerned; not anonymous, stated on the form | Permissions page |
+| P3-09 | Is contract renewal data sensitive enough to need an explicit grant? | No: `contracts` is in the standard HR set | `permissions.PERMISSIONS` |
+| P3-10 | Wording of acknowledgement and "ready" texts for services other than the salary certificate and medical certificate (drafted by analogy) | Drafted texts in `backend/i18n.py` (`tpl.*`) | Settings → message templates |
+| P3-11 | Should employees be told when their request passes its deadline? | No | Settings |
+| P3-12 | What happens after a medical certificate is accepted (payroll, attendance)? | Nothing in the portal; HR acts outside it | — |
+| P3-13 | Retention periods for medical, complaint and disciplinary records (see Q-11) | Kept indefinitely; never hard-deleted | — |

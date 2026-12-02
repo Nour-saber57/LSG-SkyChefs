@@ -33,19 +33,23 @@ backend/
   security.py          hashing, password rules, one-time passwords         ✅
   database.py          User, Department, LoginSession, LoginLimit          ✅
   accounts.py          employee/department management, profile, password   ✅
-  documents.py         secure attachments (requests, courses)              ✅
+  documents.py         secure attachments (requests, courses, cases); access follows the owning record ✅
+  permissions.py       HR permissions, route rules, CLI (Phase 3)          ✅
+  cases.py             shared case timeline, people picker (Phase 3)       ✅
+  contracts.py, disciplinary.py, complaints.py   Phase 3 case modules      ✅
+  exports.py           CSV with formula-injection protection               ✅
   notifications.py     in-app notifications (+ bulk, dedupe)               ✅
   audit.py             audit log + API                                     ✅
   reports.py           HR/employee dashboards, reports, CSV export         ✅
   hr_requests/         workflow, models, service (rules), router           ✅
-  hr_services/, insurance/   submission endpoints per service              ✅
-  courses/             courses (dashboard.py), activities, audience         ✅
+  hr_services/, insurance/   submission endpoints per service (letters.py, medical.py in Phase 3) ✅
+  courses/             courses (dashboard.py), activities, audience, surveys.py (Phase 3) ✅
   automation/          events, jobs (queue), scans, delivery, worker, API  ✅
-  migrations/          Alembic 0001 baseline · 0002 lifecycle · 0003 this phase ✅
+  migrations/          Alembic 0001 baseline · 0002 lifecycle · 0003 accounts · 0004 file storage · 0005 Phase 3 ✅
   login/               app factory, auth, pages, CLI                       ✅
-  tests/               101 pytest tests (SQLite per test; PostgreSQL via TEST_POSTGRES_URL) ✅
+  tests/               130 pytest tests (SQLite per test; PostgreSQL via TEST_POSTGRES_URL) ✅
 frontend/              Arabic RTL app (ES modules, no build step)          ✅
-e2e/                   Playwright end-to-end test                          ✅
+e2e/                   Playwright browser tests: request_flow, phase3 (shared harness.js) ✅
 api/index.py, vercel.json  Vercel entry point and configuration (demo)    ✅
 ```
 
@@ -210,3 +214,36 @@ Nothing is built until the procedure and access rules are confirmed.
 * Production: not decided (OPEN_QUESTIONS Q-10); recommended an always-on app server + worker + managed PostgreSQL + object storage with tested backups (audit F-01).
 
 Roadmap: docs/PRODUCT_ROADMAP.md.
+
+## 11. Phase 3 additions (December 2026)
+
+Details: docs/PHASE3_IMPLEMENTATION_REPORT.md. Permissions: docs/SECURITY_PERMISSIONS.md.
+
+* **Request services stay one engine.**
+  * The five new services are categories in `hr_requests/workflow.py`, with three new flows:
+    * `document`: review → ready for collection → collected;
+    * `approval_document`: approve before ready;
+    * `review`: medical, accepted or rejected.
+  * Category flags `permission`, `sensitive`, `single_open` and `always_open` carry the
+    service-specific rules, so the shared service and router hold no per-service logic.
+  * Submission endpoints (`hr_services/letters.py`, `medical.py`) only validate input and call
+    `service.submit`. `on_created` saves medical files in the same transaction.
+* **Deadlines.** `policies.request_targets` gives each new service an amount and a unit (elapsed
+  hours, working hours or working days). `business_calendar.add_target` computes the deadline. Older
+  services keep `request_sla_working_days`.
+* **Templates.** `policies.template(db, key, reference=)` returns HR's wording, or the catalog text `tpl.*`.
+* **Cases.** Contracts, disciplinary notices and complaints:
+  * have their own tables, plus one shared `case_events` timeline (`cases.py`: `add_event`, `timeline`);
+  * attach documents through `documents.owner_type/owner_id`;
+  * check employee ownership through the `EMPLOYEE_ACCESS` registry.
+* **Permissions.** `users.permissions` (NULL = standard set) is enforced in three places:
+  * `ADMIN_ROUTE_RULES`, in `require_admin` (deny by default);
+  * per request category;
+  * per document owner, and per audit entity type (`CONFIDENTIAL_ENTITIES`).
+* **Private notifications.** Kinds starting with `private.` carry generic text. The delivery job
+  replaces their email/SMS copy with fixed text.
+* **Automation.** New scans run on the existing job runner: `scan.survey_reminders` and
+  `scan.contract_expiry`. `scan.overdue_requests` now writes one internal *overdue* event per
+  deadline and notifies only staff with the category's permission.
+* **Statistics.** Within-target is measured at `coalesce(decided_at, completed_at)`: HR's part ends
+  at its decision, so for documents the time waiting for collection is not counted.

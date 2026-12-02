@@ -56,3 +56,14 @@ text on white (contrast) and never for status. The sign-in page is unchanged.
 
 `kpi` (number tile, optional icon and hint) · `countUp` · `stagger` · `logo` · `segments` (quick views) · `searchBox` · `drawer` (side panel) · `section` (card) · `dateChip` · `statusBadge` · `pager` · `modal` / `confirmDialog` · `toast`.
 Charts: `columnChart` · `barList` · `segmentBar` (`frontend/js/charts.js`).
+Phase 3 (`frontend/js/cases.js`, `frontend/js/survey.js`): `caseBadge` · `caseTimeline` · `employeePicker` (search, tick one or several people) · `openSurvey` (evaluation form in a side panel).
+
+## Phase 3 patterns
+
+* **Say what an action means.** "تأكيد الاطلاع" is always followed by a hint that it means "I have seen it", not consent or a signature (contracts, disciplinary notices). The complaint form says the complaint is not anonymous. The evaluation form says who will see the answers. "Aggregate" results are never presented as anonymous.
+* **One fixed sequence per service.** Document services show only the next valid buttons: start review → ready for collection → record collection. Decisive and collection steps ask for confirmation. Clarification needs a message.
+* **The employee's next step is visible.** When HR asks a question or a document is ready, the request opens with a coloured note (warning = answer needed; success = come and collect), and the reply box sits at the top.
+* **Private by default.** Medical certificates, complaints and disciplinary notices show generic text in notifications. The disciplinary page shows the fixed notice only; internal references and notes are visibly marked "internal".
+* **Navigation follows permissions.** HR staff see only the sections they may open. An account without the request inbox gets a short home page listing its areas instead of empty request charts.
+* **Evaluation results without decoration.** One average per question plus a 1–5 distribution bar (orange–neutral–blue, distinguishable with colour blindness, with legend and an accessible text label), response rate, comments, and CSV export.
+* **Settings stay plain.** Targets are a number and a unit per service. Message templates show the approved default text, and only changed wording is stored.

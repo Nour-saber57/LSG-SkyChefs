@@ -716,9 +716,13 @@ dialog.modal[open] { animation: pop .25s var(--ease); }
 .dist-seg { display: block; height: 100%; }
 .dist-legend { display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin-top: .35rem; font-size: .8rem; color: var(--muted); }
 .dist-key { display: inline-block; width: .65rem; height: .65rem; border-radius: 2px; margin-inline-end: .3rem; vertical-align: middle; }
-/* Diverging: dissatisfied (red) — neutral grey — satisfied (green). Numbers are always printed too. */
-.dist-1 { background: #b42318; } .dist-2 { background: #e8837a; } .dist-3 { background: #a7b0bd; }
-.dist-4 { background: #6fbf8f; } .dist-5 { background: #17663b; }
+/* Diverging 1–5 scale: orange (low) – neutral – blue (high), checked for colour-blind separation. Numbers are always printed too. */
+.dist-1 { background: #a6460b; } .dist-2 { background: #ec9a4e; } .dist-3 { background: #dfe3e8; }
+.dist-4 { background: #6c9bd6; } .dist-5 { background: #1d4f91; }
+@media (prefers-color-scheme: dark) {
+  .dist-1 { background: #d9672a; } .dist-2 { background: #f2b27a; } .dist-3 { background: #7d8696; }
+  .dist-4 { background: #9cc0ef; } .dist-5 { background: #4a86d6; }
+}
 .comment-list { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .5rem; }
 .comment-list li { padding: .6rem .8rem; background: var(--subtle); border-radius: var(--radius-sm); }
 
