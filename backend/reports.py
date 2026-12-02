@@ -17,6 +17,7 @@ try:
     from .courses.audience import visible_condition
     from .courses.dashboard import Course, CourseDepartment, CourseRecipient, course_closed, course_stats
     from .database import Department, User
+    from .exports import csv_safe
     from .hr_requests import workflow
     from .hr_requests.models import HRRequest, RequestEvent
     from .hr_requests.service import visible_categories
@@ -31,6 +32,7 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from courses.audience import visible_condition
     from courses.dashboard import Course, CourseDepartment, CourseRecipient, course_closed, course_stats
     from database import Department, User
+    from exports import csv_safe
     from hr_requests import workflow
     from hr_requests.models import HRRequest, RequestEvent
     from hr_requests.service import visible_categories
@@ -54,9 +56,8 @@ def _range(start: date | None, end: date | None) -> list:
 
 
 def _csv_safe(value) -> str:
-    text = "" if value is None else str(value)
-    # Prevent spreadsheet formula injection.
-    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+    # Prevent spreadsheet formula injection (shared with every export).
+    return csv_safe(value)
 
 
 def create_reports_router(get_db, require_user, require_admin) -> APIRouter:

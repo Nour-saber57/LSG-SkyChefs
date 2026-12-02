@@ -41,6 +41,8 @@ PERIODIC = {
     "scan.overdue_requests": 300,
     "scan.course_reminders": 3600,
     "scan.activity_reminders": 3600,
+    "scan.survey_reminders": 3600,
+    "scan.contract_expiry": 3600,
     "dispatch.deliveries": 60,
 }
 
@@ -147,6 +149,64 @@ def activity_reminders(db, payload) -> str:
                             dedupe_prefix=f"activity:{activity.id}:{activity.start_date.isoformat()}:{days}")
     db.commit()
     return f"{sent} activity reminders"
+
+
+@job("scan.survey_reminders")
+def survey_reminders(db, payload) -> str:
+    """Remind employees who have not answered an open course evaluation."""
+    try:
+        from ..courses.surveys import CourseSurvey, SurveyResponse, course_started, survey_eligible_ids, survey_state
+    except ImportError:  # legacy layout
+        from courses.surveys import CourseSurvey, SurveyResponse, course_started, survey_eligible_ids, survey_state
+    now, today = business_calendar.now(), business_calendar.today()
+    offsets = set(get_policies(db).survey_reminder_days_before_close)
+    sent = 0
+    rows = db.execute(select(CourseSurvey, Course).join(Course, Course.id == CourseSurvey.course_id).where(
+        CourseSurvey.published_at.is_not(None), Course.deleted_at.is_(None), Course.archived_at.is_(None))).all()
+    for survey, course in rows:
+        if survey_state(survey, now) != "open" or not course_started(course, today):
+            continue
+        last_day = business_calendar.local(survey.closes_at - 1).date()
+        days = (last_day - today).days
+        if days not in offsets:
+            continue
+        answered = set(db.scalars(select(SurveyResponse.employee_id).where(SurveyResponse.survey_id == survey.id)))
+        waiting = [uid for uid in survey_eligible_ids(db, course) if uid not in answered]
+        sent += notify_many(db, waiting, "survey.reminder", t("n.survey_reminder.title", title=course.title),
+                            t("n.survey_open.body", close=last_day.isoformat()), f"/courses?survey={course.id}",
+                            dedupe_prefix=f"survey:{survey.id}:{survey.closes_at}:{days}")
+    db.commit()
+    return f"{sent} survey reminders"
+
+
+@job("scan.contract_expiry")
+def contract_expiry(db, payload) -> str:
+    """Remind HR (contracts permission) about open renewal cases whose contract
+    ends in N days. Off unless HR sets contract_expiry_reminder_days."""
+    try:
+        from ..contracts import FINAL, ContractRenewal
+    except ImportError:  # legacy layout
+        from contracts import FINAL, ContractRenewal
+    offsets = set(get_policies(db).contract_expiry_reminder_days)
+    if not offsets:
+        return "off"
+    today = business_calendar.today()
+    recipients = holders(db, "contracts")
+    sent = 0
+    cases = db.execute(select(ContractRenewal, User.name).join(User, User.id == ContractRenewal.employee_id).where(
+        ContractRenewal.contract_end_date.is_not(None), ContractRenewal.contract_end_date >= today,
+        ContractRenewal.status.not_in(FINAL))).all()
+    for case, name in cases:
+        days = (case.contract_end_date - today).days
+        if days not in offsets:
+            continue
+        sent += notify_many(db, recipients, "contract.expiry",
+                            t("n.contract_expiry.title", name=name, days=days),
+                            t("n.contract_expiry.body", reference=case.reference, end=case.contract_end_date.isoformat()),
+                            f"/admin/contracts?id={case.id}",
+                            dedupe_prefix=f"contract:{case.id}:expiry:{case.contract_end_date.isoformat()}:{days}")
+    db.commit()
+    return f"{sent} contract reminders"
 
 
 CURSOR_KEY = "state.delivery_cursor"

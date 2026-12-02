@@ -41,7 +41,12 @@ try:
     from ..automation.worker import start_background, tick
     from ..config import REPOSITORY_DIR, Settings, make_engine, resolve_database_url
     from ..courses.activities import create_activities_router
+    from ..cases import create_people_router
+    from ..complaints import create_complaints_router
+    from ..contracts import create_contracts_router
+    from ..disciplinary import create_disciplinary_router
     from ..courses.dashboard import create_courses_router
+    from ..courses.surveys import create_surveys_router
     from ..database import Base, LoginLimit, LoginSession, User  # noqa: F401  (re-exported)
     from ..documents import create_documents_router
     from ..hr_requests.router import create_requests_router
@@ -71,7 +76,12 @@ except ImportError:  # started from inside backend/ (legacy layout)
     from automation.worker import start_background, tick
     from config import REPOSITORY_DIR, Settings, make_engine, resolve_database_url
     from courses.activities import create_activities_router
+    from cases import create_people_router
+    from complaints import create_complaints_router
+    from contracts import create_contracts_router
+    from disciplinary import create_disciplinary_router
     from courses.dashboard import create_courses_router
+    from courses.surveys import create_surveys_router
     from database import Base, LoginLimit, LoginSession, User  # noqa: F401
     from documents import create_documents_router
     from hr_requests.router import create_requests_router
@@ -168,12 +178,14 @@ CONTENT_SECURITY_POLICY = (
 
 EMPLOYEE_PAGES = [
     "/dashboard", "/hr-services", "/hr-services/salary", "/hr-services/hr-letter", "/hr-services/holidays",
-    "/hr-services/insurance", "/requests", "/courses", "/activities", "/notifications",
+    "/hr-services/insurance", "/hr-services/salary-certificate", "/hr-services/embassy-letter",
+    "/hr-services/medical-certificate", "/requests", "/complaints", "/notices", "/contracts", "/courses", "/activities", "/notifications",
 ]
 ADMIN_PAGES = [
     "/admin/dashboard", "/admin/requests", "/admin/employees", "/admin/departments", "/admin/courses",
     "/admin/activities", "/admin/documents", "/admin/notifications", "/admin/automation", "/admin/reports",
-    "/admin/audit-logs", "/admin/settings",
+    "/admin/audit-logs", "/admin/settings", "/admin/contracts", "/admin/disciplinary", "/admin/complaints",
+    "/admin/permissions", "/admin/evaluations",
 ]
 SHARED_PAGES = ["/profile", "/change-password"]
 
@@ -415,6 +427,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(create_courses_router(**common, require_admin=require_admin,
                                              require_course_viewer=require_course_viewer,
                                              business_timezone=settings.business_timezone))
+    app.include_router(create_surveys_router(**common, require_admin=require_admin))
+    app.include_router(create_people_router(get_db=get_db, require_admin=require_admin))
+    app.include_router(create_contracts_router(**common, require_admin=require_admin))
+    app.include_router(create_disciplinary_router(**common, require_admin=require_admin))
+    app.include_router(create_complaints_router(**common, require_admin=require_admin))
     app.include_router(create_documents_router(**common, get_current_user=get_current_user, require_admin=require_admin))
     app.include_router(create_notifications_router(get_db=get_db, get_current_user=get_current_user, require_csrf=require_csrf))
     app.include_router(create_audit_router(get_db=get_db, require_admin=require_admin))

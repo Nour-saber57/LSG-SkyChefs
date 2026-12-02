@@ -7,14 +7,18 @@ or the audit log.
 """
 
 import time
+from typing import Annotated
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, select
+from fastapi import APIRouter, Depends, Query, Request, UploadFile
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 try:
-    from .database import Base, User
+    from . import audit
+    from .database import Base, Department, User
 except ImportError:  # started from inside backend/ (legacy layout)
-    from database import Base, User
+    import audit
+    from database import Base, Department, User
 
 
 class CaseEvent(Base):
@@ -75,3 +79,61 @@ EMPLOYEE_ACCESS: dict = {}
 def employee_owns(db: Session, owner_type: str | None, owner_id: int | None, user: User) -> bool:
     check = EMPLOYEE_ACCESS.get(owner_type)
     return bool(check and owner_id is not None and check(db, owner_id, user))
+
+
+# Audit entity type of documents per case type (confidential ones are hidden
+# from HR staff without the permission, see permissions.CONFIDENTIAL_ENTITIES).
+DOCUMENT_ENTITY = {"complaint": "complaint_document", "disciplinary_notice": "disciplinary_document",
+                   "contract_renewal": "document"}
+
+
+async def attach_document(db: Session, case_type: str, case_id: int, uploader: User, upload: UploadFile, *,
+                          internal: bool, request: Request | None, description: str = ""):
+    """Validate and store a file for a case, with a timeline entry and an
+    audit record (file names of confidential cases are not logged)."""
+    try:
+        from .documents import save_document, store_upload
+    except ImportError:  # legacy layout
+        from documents import save_document, store_upload
+    name, extension, data = await store_upload(db, upload)
+    document = save_document(db, name=name, extension=extension, data=data, uploader=uploader,
+                             description=description, internal=internal, owner_type=case_type, owner_id=case_id)
+    add_event(db, case_type, case_id, uploader, "document_added", body=name, internal=internal)
+    entity = DOCUMENT_ENTITY.get(case_type, "document")
+    details = {"case_type": case_type, "case_id": case_id, "internal": internal}
+    if entity == "document":
+        details["name"] = name
+    audit.record(db, "document.uploaded", actor=uploader, entity_type=entity, entity_id=document.id,
+                 request=request, details=details)
+    return document
+
+
+def employee_ref(db: Session, user_id: int) -> dict | None:
+    row = db.execute(select(User.id, User.name, User.identity, User.job_title, Department.name)
+                     .outerjoin(Department, Department.id == User.department_id).where(User.id == user_id)).first()
+    if row is None:
+        return None
+    return {"id": row[0], "name": row[1], "identity": row[2].upper(), "job_title": row[3], "department": row[4]}
+
+
+def create_people_router(get_db, require_admin) -> APIRouter:
+    """Employee picker for HR forms (contracts, disciplinary notices)."""
+    router = APIRouter(tags=["People"])
+
+    @router.get("/api/v1/admin/people")
+    def people(admin: User = Depends(require_admin), db: Session = Depends(get_db),
+               q: Annotated[str | None, Query(max_length=100)] = None,
+               department_id: Annotated[int | None, Query(gt=0)] = None,
+               limit: Annotated[int, Query(ge=1, le=200)] = 50):
+        conditions = [User.role == "user", User.active.is_(True)]
+        if department_id:
+            conditions.append(User.department_id == department_id)
+        if q and q.strip():
+            pattern = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            conditions.append(or_(User.name.ilike(pattern, escape="\\"), User.identity.ilike(pattern.casefold(), escape="\\")))
+        rows = db.execute(select(User.id, User.name, User.identity, Department.name)
+                          .outerjoin(Department, Department.id == User.department_id)
+                          .where(*conditions).order_by(User.name, User.id).limit(limit))
+        return [{"id": i, "name": n, "identity": ident.upper(), "department": d} for i, n, ident, d in rows]
+
+    return router

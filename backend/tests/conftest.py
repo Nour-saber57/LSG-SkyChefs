@@ -34,6 +34,14 @@ def next_working_moment() -> int:
 
 
 @pytest.fixture(autouse=True)
+def isolated_uploads(tmp_path, monkeypatch):
+    """Uploaded test files never land in the real uploads folder."""
+    from backend import documents
+
+    monkeypatch.setattr(documents, "DOCUMENTS_DIR", (tmp_path / "uploads").resolve())
+
+
+@pytest.fixture(autouse=True)
 def working_day_clock():
     """Business rules see a working day unless a test sets another time."""
     business_calendar.freeze(next_working_moment())
