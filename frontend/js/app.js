@@ -1,7 +1,7 @@
 // Entry point: loads the signed-in account, draws the frame and renders the
 // screen for the current address. The server already checked the role.
 
-import { $, errorState, fill, get, loading } from "./core.js";
+import { $, errorState, fill, get, loading, stagger } from "./core.js";
 import { buildLayout } from "./layout.js";
 
 const routes = {
@@ -11,7 +11,13 @@ const routes = {
   "/hr-services/hr-letter": () => import("./pages/services.js"),
   "/hr-services/holidays": () => import("./pages/services.js"),
   "/hr-services/insurance": () => import("./pages/services.js"),
+  "/hr-services/salary-certificate": () => import("./pages/services.js"),
+  "/hr-services/embassy-letter": () => import("./pages/services.js"),
+  "/hr-services/medical-certificate": () => import("./pages/services.js"),
   "/requests": () => import("./pages/my-requests.js"),
+  "/complaints": () => import("./pages/complaints.js"),
+  "/notices": () => import("./pages/notices.js"),
+  "/contracts": () => import("./pages/notices.js"),
   "/courses": () => import("./pages/courses.js"),
   "/activities": () => import("./pages/activities.js"),
   "/notifications": () => import("./pages/notifications.js"),
@@ -29,6 +35,11 @@ const routes = {
   "/admin/reports": () => import("./pages/admin-reports.js"),
   "/admin/audit-logs": () => import("./pages/admin-audit.js"),
   "/admin/settings": () => import("./pages/admin-settings.js"),
+  "/admin/contracts": () => import("./pages/admin-contracts.js"),
+  "/admin/disciplinary": () => import("./pages/admin-disciplinary.js"),
+  "/admin/complaints": () => import("./pages/admin-complaints.js"),
+  "/admin/evaluations": () => import("./pages/admin-evaluations.js"),
+  "/admin/permissions": () => import("./pages/admin-permissions.js"),
 };
 
 async function start() {
@@ -50,6 +61,7 @@ async function start() {
   try {
     const page = await loader();
     await page.render({ main, me });
+    stagger(main);
   } catch (error) {
     console.error(error);
     fill(main, errorState(error, () => location.reload()));

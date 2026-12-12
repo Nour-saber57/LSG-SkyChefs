@@ -12,9 +12,11 @@ import { t } from "../i18n.js";
 import { pageHeader } from "../layout.js";
 import { detailsList, timeline } from "./my-requests.js";
 
-const CATEGORIES = ["salary", "hr_letter", "holiday", "insurance", "insurance_change"];
-const STATUSES = ["pending", "under_review", "responded", "approved", "rejected", "resolved", "completed", "cancelled"];
-const MESSAGE_REQUIRED = new Set(["responded", "rejected"]);
+const STATUSES = ["pending", "under_review", "awaiting_clarification", "responded", "approved", "ready_for_collection",
+  "accepted", "rejected", "resolved", "completed", "collected", "cancelled"];
+const MESSAGE_REQUIRED = new Set(["responded", "rejected", "awaiting_clarification"]);
+// Decisions the employee is told about: confirm first.
+const CONFIRM = new Set(["approved", "rejected", "completed", "resolved", "ready_for_collection", "collected", "accepted"]);
 const VIEWS = {
   open: { status: "open" },
   pending: { status: "pending" },
@@ -38,7 +40,9 @@ function toCairoInput(value) {
 }
 
 export async function render({ main }) {
-  const staff = await get("/api/v1/admin/staff");
+  // Only the request types this HR account may handle (server-side permission).
+  const [staff, meta] = await Promise.all([get("/api/v1/admin/staff"), get("/api/v1/admin/requests/meta")]);
+  const CATEGORIES = meta.categories.map((c) => c.key);
   let view = param("overdue") === "1" ? "overdue" : param("assigned") === "unassigned" ? "unassigned" : "open";
 
   const search = searchBox(t("admin.searchPlaceholder"));
@@ -138,16 +142,17 @@ export async function render({ main }) {
           } }));
           return;
         }
-        const primary = r.allowed_transitions.find((s) => !["rejected"].includes(s) && !(r.status === "responded" && s === "under_review"));
+        const primary = r.allowed_transitions.find((s) => !["rejected", "awaiting_clarification"].includes(s) && !(r.status === "responded" && s === "under_review"));
         fill(actions,
           r.allowed_transitions.map((to) => {
             const reopen = r.status === "responded" && to === "under_review";
-            const name = reopen ? t("admin.actions.reopen") : t(`admin.actions.${to}`);
+            const resume = r.status === "awaiting_clarification" && to === "under_review";
+            const name = reopen ? t("admin.actions.reopen") : resume ? t("admin.actions.resume") : t(`admin.actions.${to}`);
             const style = to === "rejected" ? "btn-danger-outline" : to === primary ? "btn-primary" : "btn-secondary";
             return el("button", { type: "button", class: `btn ${style}`, text: name, dataset: { action: to }, onclick: async () => {
               const body = message.value.trim();
               if (MESSAGE_REQUIRED.has(to) && !body) { fill(feedback, alertBox(t("admin.messageRequired"), "error")); message.focus(); return; }
-              if (["approved", "rejected", "completed", "resolved"].includes(to)
+              if (CONFIRM.has(to)
                 && !(await confirmDialog({ title: name, message: t("admin.confirmDecision", { action: name, reference: r.reference }), confirmLabel: name, danger: to === "rejected" }))) return;
               run(() => post(`/api/v1/admin/requests/${id}/transition`, { to_status: to, message: body || null }), t("admin.done"));
             } });
@@ -162,7 +167,9 @@ export async function render({ main }) {
       drawComposer();
 
       // ---- Follow-up settings
-      const assignTo = select([["", t("admin.unassigned")], ...staff.map((s) => [s.id, s.name])], r.assigned_to?.id ?? "", { id: "hr-assignee" });
+      // Only colleagues allowed to handle this type of request can be assigned.
+      const eligible = await get("/api/v1/admin/staff" + query({ category: r.category })).catch(() => staff);
+      const assignTo = select([["", t("admin.unassigned")], ...eligible.map((s) => [s.id, s.name])], r.assigned_to?.id ?? "", { id: "hr-assignee" });
       assignTo.addEventListener("change", () => run(() => post(`/api/v1/admin/requests/${id}/assign`, { assignee_id: assignTo.value ? Number(assignTo.value) : null }), t("common.saved")));
       const prio = select(["low", "normal", "high", "urgent"].map((p) => [p, t(`priority.${p}`)]), r.priority, { id: "hr-priority" });
       prio.addEventListener("change", () => run(() => patch(`/api/v1/admin/requests/${id}`, { priority: prio.value }), t("common.saved")));
@@ -183,8 +190,11 @@ export async function render({ main }) {
           }, t("requests.uploaded"));
         } })));
 
+      const stateNote = r.status === "awaiting_clarification" ? alertBox(t("admin.waitingEmployee"), "info")
+        : r.status === "ready_for_collection" ? alertBox(t("admin.waitingCollection"), "info") : null;
       fill(panel.body,
         feedback,
+        stateNote,
         section(t("admin.nextStep"), modeSwitch, quietLabel(field(t("admin.messageLabel"), message)), hint, actions),
         section(t("admin.requestText"),
           r.legacy_source ? alertBox(t("admin.imported"), "info") : null,

@@ -11,27 +11,38 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 try:
-    from . import business_calendar
+    from . import business_calendar, complaints, contracts, disciplinary
     from .audit import AuditLog
     from .courses.activities import Activity, ActivityDepartment, ActivityRecipient
     from .courses.audience import visible_condition
     from .courses.dashboard import Course, CourseDepartment, CourseRecipient, course_closed, course_stats
     from .database import Department, User
+    from .exports import csv_safe
     from .hr_requests import workflow
     from .hr_requests.models import HRRequest, RequestEvent
+    from .hr_requests.service import visible_categories
+    from .hr_requests.stats import request_stats
     from .i18n import t
     from .notifications import Notification
+    from .permissions import audit_visibility, effective_permissions
 except ImportError:  # started from inside backend/ (legacy layout)
     import business_calendar
+    import complaints
+    import contracts
+    import disciplinary
     from audit import AuditLog
     from courses.activities import Activity, ActivityDepartment, ActivityRecipient
     from courses.audience import visible_condition
     from courses.dashboard import Course, CourseDepartment, CourseRecipient, course_closed, course_stats
     from database import Department, User
+    from exports import csv_safe
     from hr_requests import workflow
     from hr_requests.models import HRRequest, RequestEvent
+    from hr_requests.service import visible_categories
+    from hr_requests.stats import request_stats
     from i18n import t
     from notifications import Notification
+    from permissions import audit_visibility, effective_permissions
 
 
 def _dt(value):
@@ -48,9 +59,8 @@ def _range(start: date | None, end: date | None) -> list:
 
 
 def _csv_safe(value) -> str:
-    text = "" if value is None else str(value)
-    # Prevent spreadsheet formula injection.
-    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+    # Prevent spreadsheet formula injection (shared with every export).
+    return csv_safe(value)
 
 
 def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
@@ -60,37 +70,15 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
     # HR dashboard
     # ------------------------------------------------------------------
 
-    @router.get("/api/v1/admin/dashboard", dependencies=[Depends(require_admin)])
-    def admin_dashboard(db: Session = Depends(get_db)):
-        now = business_calendar.now()
+    @router.get("/api/v1/admin/dashboard")
+    def admin_dashboard(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
         today = business_calendar.today()
+        granted = effective_permissions(admin)
         employees = dict(db.execute(select(User.active, func.count()).where(User.role == "user").group_by(User.active)).all())
-        by_status = dict(db.execute(select(HRRequest.status, func.count()).group_by(HRRequest.status)).all())
-        by_category = dict(db.execute(select(HRRequest.category, func.count()).group_by(HRRequest.category)).all())
-        open_by_category = dict(db.execute(select(HRRequest.category, func.count())
-                                           .where(HRRequest.status.not_in(workflow.FINAL_STATUSES))
-                                           .group_by(HRRequest.category)).all())
-        overdue = db.scalar(select(func.count()).select_from(HRRequest).where(
-            HRRequest.due_at.is_not(None), HRRequest.due_at < now, HRRequest.status.in_(workflow.AWAITING_HR))) or 0
-        new_today = db.scalar(select(func.count()).select_from(HRRequest)
-                              .where(HRRequest.created_at >= business_calendar.day_start(today))) or 0
-        average = db.scalar(select(func.avg(HRRequest.completed_at - HRRequest.created_at)).where(
-            HRRequest.completed_at.is_not(None), HRRequest.status != workflow.CANCELLED, HRRequest.legacy_source.is_(None)))
-        unassigned = db.scalar(select(func.count()).select_from(HRRequest).where(
-            HRRequest.assigned_to_id.is_(None), HRRequest.status.not_in(workflow.FINAL_STATUSES))) or 0
-        workload = [{"id": i, "name": n, "open": c} for i, n, c in db.execute(
-            select(User.id, User.name, func.count(HRRequest.id)).join(HRRequest, HRRequest.assigned_to_id == User.id)
-            .where(HRRequest.status.not_in(workflow.FINAL_STATUSES)).group_by(User.id, User.name)
-            .order_by(func.count(HRRequest.id).desc()))]
-        start_day = today - timedelta(days=29)
-        trend = {(start_day + timedelta(days=i)).isoformat(): 0 for i in range(30)}
-        for (created_at,) in db.execute(select(HRRequest.created_at).where(HRRequest.created_at >= business_calendar.day_start(start_day))):
-            key = business_calendar.local(created_at).date().isoformat()
-            if key in trend:
-                trend[key] += 1
+        requests = request_stats(db, visible_categories(admin))
 
-        # Courses that have not ended yet.
-        courses = db.scalars(select(Course).where(
+        # Courses that have not ended yet (training permission only).
+        courses = [] if "training" not in granted else db.scalars(select(Course).where(
             Course.archived_at.is_(None), Course.deleted_at.is_(None),
             func.coalesce(Course.end_date, Course.start_date) >= today.isoformat()).order_by(Course.start_date)).all()
         course_rows, totals = [], {"assigned": 0, "accepted": 0, "declined": 0, "no_response": 0}
@@ -102,20 +90,19 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
                                 "responses_closed": course_closed(course, today), **stats})
 
         recent = db.execute(select(AuditLog, User.name).outerjoin(User, User.id == AuditLog.actor_id)
-                            .where(~AuditLog.action.like("auth.%"), ~AuditLog.action.like("document.downloaded"))
+                            .where(~AuditLog.action.like("auth.%"), ~AuditLog.action.like("document.downloaded"),
+                                   audit_visibility(admin))
                             .order_by(AuditLog.id.desc()).limit(10)).all()
-        total = sum(by_status.values())
-        final = sum(by_status.get(s, 0) for s in workflow.FINAL_STATUSES)
         return {
             "employees": {"total": sum(employees.values()), "active": employees.get(True, 0),
                           "inactive": employees.get(False, 0)},
-            "requests": {
-                "total": total, "open": total - final, "new_today": new_today,
-                "pending": by_status.get(workflow.PENDING, 0), "under_review": by_status.get(workflow.UNDER_REVIEW, 0),
-                "completed": final, "overdue": overdue, "unassigned_open": unassigned,
-                "average_processing_hours": round(average / 3600, 1) if average else None,
-                "by_status": by_status, "by_category": by_category, "open_by_category": open_by_category,
-                "workload": workload, "trend": [{"date": d, "count": c} for d, c in trend.items()],
+            "requests": requests,
+            "permissions": sorted(granted),
+            # Employee-affairs work, only for the areas this account holds.
+            "cases": {
+                **({"complaints": complaints.open_counts(db, admin)} if "complaints" in granted else {}),
+                **({"disciplinary": disciplinary.open_counts(db)} if "disciplinary" in granted else {}),
+                **({"contracts": contracts.open_counts(db)} if "contracts" in granted else {}),
             },
             "courses": {"upcoming": len(courses), **totals, "items": course_rows[:8]},
             "recent_actions": [
@@ -174,10 +161,12 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
     # Reports
     # ------------------------------------------------------------------
 
-    @router.get("/api/v1/admin/reports/requests", dependencies=[Depends(require_admin)])
-    def request_report(db: Session = Depends(get_db), date_from: date | None = None, date_to: date | None = None):
+    @router.get("/api/v1/admin/reports/requests")
+    def request_report(admin: User = Depends(require_admin), db: Session = Depends(get_db),
+                       date_from: date | None = None, date_to: date | None = None):
         now = business_calendar.now()
-        conditions = _range(date_from, date_to)
+        visible = visible_categories(admin)
+        conditions = _range(date_from, date_to) + [HRRequest.category.in_(visible)]
         rows = {}
         for category, status, count in db.execute(select(HRRequest.category, HRRequest.status, func.count())
                                                   .where(*conditions).group_by(HRRequest.category, HRRequest.status)):
@@ -186,10 +175,20 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
                                    .where(*conditions, HRRequest.completed_at.is_not(None),
                                           HRRequest.status != workflow.CANCELLED, HRRequest.legacy_source.is_(None))
                                    .group_by(HRRequest.category)).all())
+        # HR's part ends at its decision (for documents: "ready for collection"),
+        # so time spent waiting for the employee to collect is not "late".
+        hr_finished = func.coalesce(HRRequest.decided_at, HRRequest.completed_at)
         late = dict(db.execute(select(HRRequest.category, func.count()).where(*conditions, HRRequest.due_at.is_not(None), or_(
-            (HRRequest.completed_at.is_not(None)) & (HRRequest.completed_at > HRRequest.due_at),
+            (HRRequest.completed_at.is_not(None)) & (hr_finished > HRRequest.due_at),
             (HRRequest.status.in_(workflow.AWAITING_HR)) & (HRRequest.due_at < now)))
             .group_by(HRRequest.category)).all())
+        closed_with_target = (*conditions, HRRequest.completed_at.is_not(None), HRRequest.status != workflow.CANCELLED,
+                              HRRequest.legacy_source.is_(None), HRRequest.due_at.is_not(None))
+        targeted = dict(db.execute(select(HRRequest.category, func.count()).where(*closed_with_target)
+                                   .group_by(HRRequest.category)).all())
+        on_time = dict(db.execute(select(HRRequest.category, func.count())
+                                  .where(*closed_with_target, hr_finished <= HRRequest.due_at)
+                                  .group_by(HRRequest.category)).all())
         decider = aliased(User)
         decisions = [{"name": n, "count": c} for n, c in db.execute(
             select(decider.name, func.count()).join(HRRequest, HRRequest.decided_by_id == decider.id)
@@ -199,14 +198,18 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
                 {"category": key, "label": t(f"category.{key}"), "by_status": rows.get(key, {}),
                  "total": sum(rows.get(key, {}).values()),
                  "average_processing_hours": round(averages[key] / 3600, 1) if averages.get(key) else None,
-                 "late": late.get(key, 0)}
-                for key in workflow.CATEGORIES
+                 "late": late.get(key, 0),
+                 "closed_with_target": targeted.get(key, 0),
+                 "closed_within_target": on_time.get(key, 0),
+                 "within_target_percent": round(on_time.get(key, 0) * 100 / targeted[key]) if targeted.get(key) else None}
+                for key in workflow.CATEGORIES if key in visible
             ],
             "decisions_by_admin": decisions,
         }
 
-    @router.get("/api/v1/admin/reports/requests.csv", dependencies=[Depends(require_admin)])
-    def request_csv(db: Session = Depends(get_db), date_from: date | None = None, date_to: date | None = None):
+    @router.get("/api/v1/admin/reports/requests.csv")
+    def request_csv(admin: User = Depends(require_admin), db: Session = Depends(get_db),
+                    date_from: date | None = None, date_to: date | None = None):
         Employee, Assignee, Decider = aliased(User), aliased(User), aliased(User)
         rows = db.execute(
             select(HRRequest, Employee, Department.name, Assignee.name, Decider.name)
@@ -214,18 +217,24 @@ def create_reports_router(get_db, require_user, require_admin) -> APIRouter:
             .outerjoin(Department, Department.id == Employee.department_id)
             .outerjoin(Assignee, Assignee.id == HRRequest.assigned_to_id)
             .outerjoin(Decider, Decider.id == HRRequest.decided_by_id)
-            .where(*_range(date_from, date_to)).order_by(HRRequest.id)
+            .where(*_range(date_from, date_to), HRRequest.category.in_(visible_categories(admin)))
+            .order_by(HRRequest.id)
         )
         fmt = lambda ts: business_calendar.local(ts).strftime("%Y-%m-%d %H:%M") if ts else ""  # noqa: E731
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(["الرقم المرجعي", "نوع الطلب", "الحالة", "رقم الموظف", "اسم الموظف", "القسم",
-                         "تاريخ التقديم", "الموعد المستهدف", "تاريخ الإغلاق", "المسؤول المكلف", "صاحب القرار"])
+                         "تاريخ التقديم", "الموعد المستهدف", "تاريخ الإغلاق", "المسؤول المكلف", "صاحب القرار",
+                         # Appended (existing column positions unchanged).
+                         "تاريخ القرار", "ضمن الموعد المستهدف"])
         for entry, employee, department, assignee, decider in rows:
+            finished = entry.decided_at or entry.completed_at
+            within = "" if not (entry.due_at and entry.completed_at and entry.status != workflow.CANCELLED) \
+                else t("csv.yes") if finished <= entry.due_at else t("csv.no")
             writer.writerow([_csv_safe(v) for v in (
                 entry.reference, t(f"category.{entry.category}"), t(f"status.{entry.status}"), employee.identity,
                 employee.name, department, fmt(entry.created_at), fmt(entry.due_at), fmt(entry.completed_at),
-                assignee, decider)])
+                assignee, decider, fmt(entry.decided_at), within)])
         # BOM so Excel opens the Arabic text correctly.
         return Response("﻿" + buffer.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": 'attachment; filename="hr-requests.csv"'})

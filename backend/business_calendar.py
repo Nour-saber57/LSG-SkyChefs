@@ -70,3 +70,34 @@ def add_working_days(start: int, days: int, policies) -> int:
 
 def day_start(day: date) -> int:
     return int(datetime.combine(day, datetime.min.time(), _timezone).timestamp())
+
+
+def add_working_hours(start: int, hours: int, policies) -> int:
+    """Deadline after ``hours`` hours counted only on working days.
+
+    The clock pauses on weekends and public holidays: 48 hours from Thursday
+    10:00 (Friday and Saturday off) ends on Monday 10:00.
+    """
+    remaining = hours * 3600
+    moment = local(start)
+    for _ in range(3660):
+        day = moment.date()
+        if not is_working_day(day, policies):
+            moment = datetime.combine(next_working_day(day, policies), datetime.min.time(), _timezone)
+            continue
+        day_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), _timezone)
+        available = int(day_end.timestamp() - moment.timestamp())
+        if remaining <= available:
+            return int(moment.timestamp()) + remaining
+        remaining -= available
+        moment = day_end
+    return int(moment.timestamp())
+
+
+def add_target(start: int, amount: int, unit: str, policies) -> int:
+    """Deadline for a processing target expressed as ``amount`` ``unit``."""
+    if unit == "elapsed_hours":
+        return start + amount * 3600
+    if unit == "working_hours":
+        return add_working_hours(start, amount, policies)
+    return add_working_days(start, amount, policies)

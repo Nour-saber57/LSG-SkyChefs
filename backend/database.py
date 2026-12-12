@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -24,7 +24,7 @@ class User(Base):
     identity: Mapped[str] = mapped_column(String(254), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(150))
     password_hash: Mapped[str] = mapped_column(String(512))
-    # "user" (employee) or "admin" (HR administrator). See permissions.py.
+    # "user" (employee) or "admin" (HR staff; what they may do: permissions.py).
     role: Mapped[str] = mapped_column(String(20))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     # Contact details confirmed by HR; the employee may also sign in with email.
@@ -40,6 +40,8 @@ class User(Base):
     updated_at: Mapped[int | None] = mapped_column(Integer)
     last_login_at: Mapped[int | None] = mapped_column(Integer)
     password_changed_at: Mapped[int | None] = mapped_column(Integer)
+    # HR permissions (backend/permissions.py). NULL = the standard set.
+    permissions: Mapped[list[str] | None] = mapped_column(JSON)
 
 
 Index("uq_users_email", User.email, unique=True)

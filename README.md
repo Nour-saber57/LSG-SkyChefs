@@ -11,9 +11,12 @@ management, reports and an audit log.
 * Every request gets a reference (e.g. `HOL-2026-000042`), a status, a
   timeline and HR replies; private HR notes are never shown to employees.
 
-Documentation: [requirements & provisional assumptions](docs/REQUIREMENTS.md) ·
-[architecture & roadmap](docs/ARCHITECTURE.md) · [open questions](docs/QUESTIONS.md) ·
-[progress](docs/PROGRESS.md) · [initial inspection report](docs/PHASE1_REPORT.md)
+Documentation: [business context](docs/BUSINESS_CONTEXT.md) ·
+[requirements & decisions](docs/REQUIREMENTS.md) · [open questions](docs/OPEN_QUESTIONS.md) ·
+[architecture](docs/SYSTEM_ARCHITECTURE.md) · [database schema](docs/DATABASE_SCHEMA.md) ·
+[security](docs/SECURITY_REQUIREMENTS.md) · [roadmap](docs/PRODUCT_ROADMAP.md) ·
+[latest audit](docs/AUDIT_2026-12.md) · [test report](docs/TEST_REPORT.md) · [UX](docs/UX.md) ·
+[changelog](CHANGELOG.md). Engineering rules for contributors and AI assistants: [CLAUDE.md](CLAUDE.md).
 
 ## Requirements
 

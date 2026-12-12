@@ -87,4 +87,4 @@ your approval because it changes published commits.
   `backend/`. Kept for compatibility; the recommended start command is now
   `uvicorn backend.login.main:app` from the repository root.
 * Frontend: one HTML page with all panels and a 1,000-line script. Works, but
-  each new module grows it; see the frontend proposal in `ARCHITECTURE.md`.
+  each new module grows it; see the frontend proposal in `SYSTEM_ARCHITECTURE.md`.

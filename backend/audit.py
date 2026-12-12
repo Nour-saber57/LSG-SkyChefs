@@ -96,13 +96,19 @@ def create_audit_router(get_db, require_admin) -> APIRouter:
         dependencies=[Depends(require_admin)],
     )
     def list_audit_logs(
+        admin: User = Depends(require_admin),
         db: Session = Depends(get_db),
         action: Annotated[str | None, Query(max_length=80)] = None,
         actor_id: Annotated[int | None, Query(gt=0)] = None,
         page: Annotated[int, Query(ge=1)] = 1,
         page_size: Annotated[int, Query(ge=1, le=100)] = 50,
     ):
-        conditions = []
+        try:
+            from .permissions import audit_visibility
+        except ImportError:  # legacy layout
+            from permissions import audit_visibility
+        # Entries about confidential records are only listed to holders of that permission.
+        conditions = [audit_visibility(admin)]
         if action:
             conditions.append(AuditLog.action == action)
         if actor_id:

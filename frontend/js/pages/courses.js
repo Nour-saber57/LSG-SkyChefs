@@ -1,6 +1,7 @@
 import { alertBox, card, documentList, el, emptyState, errorState, field, fill, formatDay, get, loading, onSubmit, pager, param, put, query, textarea, toast } from "../core.js";
 import { t } from "../i18n.js";
 import { pageHeader } from "../layout.js";
+import { openSurvey } from "../survey.js";
 
 export async function render({ main }) {
   let when = "upcoming";
@@ -68,7 +69,24 @@ export async function render({ main }) {
         status, form));
   }
 
-  fill(main, pageHeader(t("nav.courses")), tabs, list);
+  // Evaluations waiting for this employee (courses they accepted).
+  const pending = el("div");
+  async function loadPending() {
+    try {
+      const items = await get("/api/v1/surveys/pending");
+      fill(pending, items.length ? el("section", { class: "card attention-card" },
+        el("h2", { class: "card-title", text: t("survey.pending") }),
+        el("p", { class: "muted small", text: t("survey.pendingHint") }),
+        el("ul", { class: "rows" }, items.map((s) => el("li", {},
+          el("div", { class: "row-main" }, el("strong", { text: s.title }),
+            el("span", { class: "row-sub", text: t("survey.closes", { date: formatDay(s.closes_on) }) })),
+          el("div", { class: "row-end" }, el("button", { type: "button", class: "btn btn-primary btn-sm", text: t("survey.start"),
+            onclick: () => openSurvey(s.course_id, loadPending) })))))) : null);
+    } catch { fill(pending); }
+  }
+
+  fill(main, pageHeader(t("nav.courses")), pending, tabs, list);
   drawTabs();
-  await load(1);
+  await Promise.all([load(1), loadPending()]);
+  if (param("survey")) await openSurvey(Number(param("survey")), loadPending);
 }

@@ -5,8 +5,10 @@ import {
 import { t } from "../i18n.js";
 import { pageHeader } from "../layout.js";
 
-const CATEGORIES = ["salary", "hr_letter", "holiday", "insurance", "insurance_change"];
-const STATUSES = ["pending", "under_review", "responded", "approved", "rejected", "resolved", "completed", "cancelled"];
+const CATEGORIES = ["salary", "salary_certificate", "hr_letter", "embassy_letter", "holiday", "insurance", "insurance_change",
+  "insurance_letter", "job_title_letter", "medical_certificate"];
+const STATUSES = ["pending", "under_review", "awaiting_clarification", "responded", "approved", "ready_for_collection",
+  "accepted", "rejected", "resolved", "completed", "collected", "cancelled"];
 
 export function timelineText(item) {
   const name = item.body || "";
@@ -23,7 +25,7 @@ export function actorName(name) {
 export function timeline(items, { employeeName } = {}) {
   return el("ol", { class: "timeline" }, items.map((item) => {
     const fromHr = employeeName ? item.actor_name !== employeeName : item.actor_name === "hr";
-    const showBody = item.body && ["reply", "note", "status_changed"].includes(item.kind);
+    const showBody = item.body && ["reply", "note", "status_changed", "employee_reply"].includes(item.kind);
     return el("li", { class: [item.internal ? "internal" : "", fromHr && item.kind !== "created" ? "from-hr" : ""].join(" ") },
       el("div", { class: "timeline-head" },
         el("span", { text: timelineText(item) }),
@@ -34,12 +36,15 @@ export function timeline(items, { employeeName } = {}) {
 }
 
 export function detailsList(details) {
-  const labels = { start_date: "first", end_date: "last", calendar_days: "days", employee_code_provided: "code", account_identity: "account" };
+  const labels = { start_date: "first", end_date: "last", calendar_days: "days", employee_code_provided: "code", account_identity: "account",
+    purpose: "purpose", embassy: "embassy", appointment_date: "appointmentDate", appointment_time: "appointmentTime",
+    employee_number: "employeeNumber", job_title_on_record: "jobTitle", absence_start: "absenceStart", absence_end: "absenceEnd" };
   const entries = Object.entries(details || {}).filter(([k, v]) => v !== null && v !== "" && labels[k]);
   if (!entries.length) return null;
   return el("dl", { class: "details" }, entries.map(([k, v]) => [
     el("dt", { text: t(`requests.detail.${labels[k]}`) }),
-    el("dd", { text: k.endsWith("_date") ? formatDay(v) : String(v) })]));
+    el("dd", { class: k.endsWith("_time") || k === "employee_number" ? "ltr" : null,
+      text: k.endsWith("_date") || k.startsWith("absence_") ? formatDay(v) : String(v) })]));
 }
 
 export async function render({ main }) {
@@ -93,7 +98,20 @@ export async function render({ main }) {
         toast(t("requests.uploaded"));
         await draw();
       });
+      const replyForm = el("form", { class: "form" },
+        field(t("requests.replyLabel"), el("textarea", { name: "body", maxLength: 3000, rows: 4, required: true })),
+        el("div", { class: "form-actions" }, el("button", { type: "submit", class: "btn btn-primary btn-sm", text: t("requests.sendReply") })));
+      onSubmit(replyForm, async (data) => {
+        await post(`/api/v1/requests/${id}/reply`, { body: data.get("body").trim() });
+        toast(t("requests.replySent"));
+        await Promise.all([draw(), load()]);
+      });
+      const waiting = r.status === "awaiting_clarification"
+        ? alertBox(t("requests.clarificationAsked"), "warning")
+        : r.status === "ready_for_collection" ? alertBox(t("requests.readyNotice"), "success") : null;
       fill(panel.body,
+        waiting,
+        r.can_reply ? section(t("requests.replyTitle"), replyForm) : null,
         section(t("requests.message"), r.message ? el("p", { class: "message-body", text: r.message }) : null, detailsList(r.details)),
         section(t("requests.timeline"), timeline(r.timeline)),
         section(t("requests.documents"), documentList(r.documents),

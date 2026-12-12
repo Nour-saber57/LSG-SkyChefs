@@ -63,6 +63,9 @@ class ActivityDepartment(Base):
     department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), primary_key=True)
 
 
+# Changes employees are told about.
+MATERIAL_FIELDS = ("title", "start_date", "end_date", "location")
+
 Text150 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
 
 
@@ -197,14 +200,24 @@ def create_activities_router(get_db, require_user, require_admin, require_csrf) 
     def update_activity(activity_id: int, payload: ActivityIn, request: Request,
                         admin: User = Depends(require_admin), db: Session = Depends(get_db)):
         activity = get_activity(db, activity_id)
+        before = {f: getattr(activity, f) for f in MATERIAL_FIELDS}
+        already_told = set(activity_eligible_ids(db, activity))
         for field in ("title", "kind", "description", "start_date", "end_date", "location"):
             setattr(activity, field, getattr(payload, field))
         set_targets(db, activity, payload)
         activity.updated_at = int(time.time())
         db.flush()
         notified = announce(db, activity)  # only newly added recipients
+        changed = [f for f in MATERIAL_FIELDS if before[f] != getattr(activity, f)]
+        if changed and activity.archived_at is None and activity.end_date >= business_calendar.today():
+            # People already invited learn about a new date, place or title.
+            still = [uid for uid in activity_eligible_ids(db, activity) if uid in already_told]
+            notified += notify_many(
+                db, still, "activity.updated", t("n.activity_updated.title", title=activity.title),
+                t("n.activity_published.body", start=activity.start_date.isoformat(), location=activity.location),
+                f"/activities?id={activity.id}", dedupe_prefix=f"activity:{activity.id}:updated:{activity.updated_at}")
         audit.record(db, "activity.updated", actor=admin, entity_type="activity", entity_id=activity.id,
-                     request=request, details={"title": activity.title, "notified": notified})
+                     request=request, details={"title": activity.title, "notified": notified, "changed": changed})
         db.commit()
         return _admin_view(db, activity)
 
@@ -271,7 +284,16 @@ def create_activities_router(get_db, require_user, require_admin, require_csrf) 
         if activity.archived_at is not None:
             raise HTTPException(status_code=404, detail=t("activity_not_found"))
         activity.archived_at = int(time.time())
-        audit.record(db, "activity.archived", actor=admin, entity_type="activity", entity_id=activity.id, request=request)
+        notified = 0
+        if activity.end_date >= business_calendar.today():
+            # Withdrawn before it ended: tell the invited employees it is cancelled.
+            notified = notify_many(
+                db, activity_eligible_ids(db, activity), "activity.cancelled",
+                t("n.activity_cancelled.title", title=activity.title),
+                t("n.activity_cancelled.body", start=activity.start_date.isoformat()), "/activities",
+                dedupe_prefix=f"activity:{activity.id}:cancelled:{activity.archived_at}")
+        audit.record(db, "activity.archived", actor=admin, entity_type="activity", entity_id=activity.id, request=request,
+                     details={"notified": notified})
         db.commit()
 
     @router.post("/api/v1/admin/activities/{activity_id}/restore", response_model=AdminActivityView,
